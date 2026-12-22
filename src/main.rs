@@ -12,9 +12,11 @@ use std::path::PathBuf;
 
 use grad_core::environment::Environment;
 use grad_core::fem::{mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem};
+use grad_core::gravity::point_mass;
 use grad_core::materials::FUSED_SILICA;
 use grad_core::tolerance::Rng;
 use grad_core::variant::{GradiometerVariant, export_solid_stl};
+use grad_mission::clutter::invert_tunnel_and_clutter;
 use grad_mission::detection::{evaluate_detection, max_detection_depth_m};
 use grad_mission::inversion::{TensorStation, invert_tunnel};
 use grad_mission::optimizer::{DesignConstraints, optimize_crossed_bar};
@@ -285,6 +287,92 @@ fn main() {
     println!(
         "  Est  : x={:+.2} m, depth={:.2} m, radius={:.2} m (fit RMS={:.4} E in {} iters)",
         inv.x_m, inv.depth_m, inv.implied_radius_m, inv.rms_residual_e, inv.iterations
+    );
+
+    // 5b. Layer 2C: Clutter-Robust Joint Inversion + Fisher CRLB + GLRT False-Alarm Rejection
+    println!("\n=== Layer 2C: Clutter-Robust Urban Survey (Tunnel + 1800 kg SUV + 200 E Wall Bg) ===");
+    let urban_sc = opt
+        .optimized_design
+        .evaluate(&Environment::PORTABLE_URBAN, 60.0, 1_000);
+    let urban_sigma = urban_sc.noise.total_e;
+    let bg_wall = [180.0, -95.0, 120.0, -65.0, 85.0];
+    let suv = [-2.5, 2.6, 0.8];
+    let cluttered_st: Vec<TensorStation> = (-4..=4)
+        .map(|k| {
+            let pos = [k as f64 * 2.0, 0.0, 0.0];
+            let tun_e = demo_scene.target_pull_at_m(&Point3::from(pos)).independent_e();
+            let suv_e = point_mass(
+                &Point3::new(suv[0] * 1e3, suv[1] * 1e3, suv[2] * 1e3),
+                1800.0,
+                &Point3::new(pos[0] * 1e3, pos[1] * 1e3, pos[2] * 1e3),
+            )
+            .independent_e();
+            let mut m = [0.0; 5];
+            for idx in 0..5 {
+                m[idx] = tun_e[idx] + suv_e[idx] + bg_wall[idx] + rng.normal() * urban_sigma;
+            }
+            TensorStation {
+                position_m: pos,
+                measured_e: m,
+            }
+        })
+        .collect();
+    let cl_res = invert_tunnel_and_clutter(
+        &cluttered_st,
+        [0.0, 5.0, -5000.0],
+        [-2.0, 2.4, 1.0, 1500.0],
+        urban_sigma,
+    );
+    println!(
+        "  Urban head floor = {:.4} E | Verdict = {:?} (GLRT Δχ² = {:.0}, null RMS = {:.2} E -> joint = {:.4} E)",
+        urban_sigma, cl_res.threat, cl_res.glrt_delta_chi2, cl_res.null_clutter_rms_e, cl_res.joint_rms_e
+    );
+    println!(
+        "  Tunnel est = x={:+.2}±{:.3} m, depth={:.2}±{:.3} m, r={:.2}±{:.3} m (1σ Fisher CRLB)",
+        cl_res.tunnel_x_m,
+        cl_res.crlb.sigma_x_m,
+        cl_res.tunnel_depth_m,
+        cl_res.crlb.sigma_depth_m,
+        cl_res.tunnel_radius_m,
+        cl_res.crlb.sigma_radius_m
+    );
+    println!(
+        "  SUV clutter separated = ({:+.2}, {:+.2}, {:+.2}) m, mass={:.0} kg (true 1800 kg) | Bg Γ_xx={:.1} E (true 180.0 E)",
+        cl_res.clutter.x_m,
+        cl_res.clutter.y_m,
+        cl_res.clutter.z_m,
+        cl_res.clutter.mass_kg,
+        cl_res.background_e[0]
+    );
+    // Clutter-only control (NO tunnel!)
+    let suv_only_st: Vec<TensorStation> = (-4..=4)
+        .map(|k| {
+            let pos = [k as f64 * 2.0, 0.0, 0.0];
+            let suv_e = point_mass(
+                &Point3::new(suv[0] * 1e3, suv[1] * 1e3, suv[2] * 1e3),
+                1800.0,
+                &Point3::new(pos[0] * 1e3, pos[1] * 1e3, pos[2] * 1e3),
+            )
+            .independent_e();
+            let mut m = [0.0; 5];
+            for idx in 0..5 {
+                m[idx] = suv_e[idx] + bg_wall[idx] + rng.normal() * urban_sigma;
+            }
+            TensorStation {
+                position_m: pos,
+                measured_e: m,
+            }
+        })
+        .collect();
+    let tn_res = invert_tunnel_and_clutter(
+        &suv_only_st,
+        [0.0, 5.0, -5000.0],
+        [-2.0, 2.4, 1.0, 1500.0],
+        urban_sigma,
+    );
+    println!(
+        "  Clutter-only control (NO tunnel): Verdict = {:?} (GLRT Δχ² = {:.1}, SUV mass = {:.0} kg)",
+        tn_res.threat, tn_res.glrt_delta_chi2, tn_res.clutter.mass_kg
     );
 
     if let Some(path) = json_path {

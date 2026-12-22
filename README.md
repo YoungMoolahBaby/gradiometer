@@ -5,8 +5,8 @@ targeting security void, tunnel, hidden-room, and shielded-mass detection, model
 [CortenForge](https://github.com/via-balaena/CortenForge) 0.10.0.
 
 ```
-cargo test --workspace            # 56/56 verified physics checks across all crates
-cargo run                         # checks, target signals, 4-variant x 4-env trade study, Gate 4 opt, Layer 2A/2B, 3D inversion
+cargo test --workspace            # 60/60 verified physics checks across all crates
+cargo run                         # checks, targets, 4-variant x 4-env trade study, Gate 4 opt, Layers 2A/2B/2C
 cargo run -- --json report.json   # export machine-readable scorecard + optimization JSON
 cargo run -- --stl out_stl/       # export CortenForge Solid CAD assemblies as binary STL
 ```
@@ -27,7 +27,7 @@ cargo run -- --stl out_stl/       # export CortenForge Solid CAD assemblies as b
   contraband, operator clutter), Neyman-Pearson detection / 5σ max depth, Levenberg-Marquardt
   5-component full-tensor 3D inversion, and Gate 4 constrained multidisciplinary optimizer.
 
-## Key Results (`cargo run`, 2026-12-22, 56/56 physics checks passing)
+## Key Results (`cargo run`, 2026-12-22, 60/60 physics checks passing)
 
 | Variant | Quiet (60 s) | Urban (60 s) | Portal (30 s) | Mobile (10 s) | 1g Sag | Primary Bottleneck |
 |---|---:|---:|---:|---:|---:|---|

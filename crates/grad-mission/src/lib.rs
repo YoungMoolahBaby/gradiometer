@@ -1,6 +1,7 @@
 //! Security mission layer: 3D scenes, detection bounds, full-tensor inversion, and Gate 4 optimizer.
 
 pub mod checks;
+pub mod clutter;
 pub mod detection;
 pub mod inversion;
 pub mod optimizer;

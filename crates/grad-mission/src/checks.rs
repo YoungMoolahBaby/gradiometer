@@ -4,10 +4,14 @@ use nalgebra::Point3;
 
 use grad_core::checks::Check;
 use grad_core::environment::Environment;
+use grad_core::gravity::point_mass;
 use grad_core::materials::HOST_ROCK_DENSITY;
 use grad_core::tolerance::Rng;
 use grad_variants::crossed_bar::CrossedBarTorsion;
 
+use crate::clutter::{
+    ThreatClass, invert_tunnel_and_clutter, invert_tunnel_with_background, tunnel_crlb,
+};
 use crate::detection::{detection_probability, erfc_approx};
 use crate::inversion::{TensorStation, invert_compact, invert_tunnel};
 use crate::optimizer::{DesignConstraints, optimize_crossed_bar};
@@ -146,6 +150,156 @@ pub fn all() -> Vec<Check> {
     checks.push(Check {
         what: "Gate 4 optimizer strictly satisfies mass/f0/SF/5x-mode/servo",
         off: violation,
+        limit: 0.0,
+    });
+
+    // 7. Layer 2C Variable-Projection: reject +250 E constant regional hillside/building background!
+    let bg_true = [180.0, -95.0, 120.0, -65.0, 85.0];
+    let bg_stations: Vec<TensorStation> = stations
+        .iter()
+        .map(|s| {
+            let mut m = s.measured_e;
+            for k in 0..5 {
+                m[k] += bg_true[k];
+            }
+            TensorStation {
+                position_m: s.position_m,
+                measured_e: m,
+            }
+        })
+        .collect();
+    let (bx, bz, blam, b_est, _, _) =
+        invert_tunnel_with_background(&bg_stations, [0.0, 4.0, -5000.0]);
+    let b_rad = (blam.abs() / (std::f64::consts::PI * HOST_ROCK_DENSITY)).sqrt();
+    let bg_err = (0..5)
+        .map(|k| (b_est[k] - bg_true[k]).abs())
+        .fold(0.0_f64, f64::max);
+    checks.push(Check {
+        what: "VarPro inversion rejects 250 E background & recovers tunnel",
+        off: (bx - true_x)
+            .abs()
+            .max((bz - true_depth).abs())
+            .max((b_rad - true_radius).abs())
+            .max(bg_err * 1e-3),
+        limit: 1e-3,
+    });
+
+    // 8. Fisher / Cramér-Rao check: empirical MC std over 120 trials matches analytical CRLB!
+    let sigma_mc = 0.25;
+    let true_lam = -std::f64::consts::PI * true_radius * true_radius * HOST_ROCK_DENSITY;
+    let crlb = tunnel_crlb(&stations, true_x, true_depth, true_lam, sigma_mc, true);
+    let mut mc_rng = Rng::seeded(0xC21B_0000_2026_0001);
+    let n_trials = 120;
+    let mut err_x2 = 0.0;
+    let mut err_z2 = 0.0;
+    for _ in 0..n_trials {
+        let trial_st: Vec<TensorStation> = stations
+            .iter()
+            .map(|s| {
+                let mut m = s.measured_e;
+                for v in &mut m {
+                    *v += mc_rng.normal() * sigma_mc;
+                }
+                TensorStation {
+                    position_m: s.position_m,
+                    measured_e: m,
+                }
+            })
+            .collect();
+        let (ex, ez, _, _, _, _) =
+            invert_tunnel_with_background(&trial_st, [true_x, true_depth, true_lam]);
+        err_x2 += (ex - true_x).powi(2);
+        err_z2 += (ez - true_depth).powi(2);
+    }
+    let emp_sx = (err_x2 / n_trials as f64).sqrt();
+    let emp_sz = (err_z2 / n_trials as f64).sqrt();
+    let crlb_rel = ((emp_sx / crlb.sigma_x_m - 1.0).abs())
+        .max((emp_sz / crlb.sigma_depth_m - 1.0).abs());
+    checks.push(Check {
+        what: "empirical 120-trial MC std agrees with analytical Fisher CRLB",
+        off: crlb_rel,
+        limit: 0.25,
+    });
+
+    // 9. Joint clutter-robust inversion: buried tunnel + 1800 kg parked SUV + 200 E background + 0.10 E urban noise!
+    let suv_pos = [-2.5, 2.6, 0.8];
+    let suv_mass = 1800.0;
+    let mut clutter_rng = Rng::seeded(0xC107_7E20_0000_0001);
+    let urban_sigma = 0.10;
+    let cluttered_stations: Vec<TensorStation> = (-4..=4)
+        .map(|k| {
+            let pos = [k as f64 * 2.0, 0.0, 0.0];
+            let tun_e = scene.target_pull_at_m(&Point3::from(pos)).independent_e();
+            let suv_e = point_mass(
+                &Point3::new(suv_pos[0] * 1e3, suv_pos[1] * 1e3, suv_pos[2] * 1e3),
+                suv_mass,
+                &Point3::new(pos[0] * 1e3, pos[1] * 1e3, pos[2] * 1e3),
+            )
+            .independent_e();
+            let mut m = [0.0; 5];
+            for c_idx in 0..5 {
+                m[c_idx] = tun_e[c_idx] + suv_e[c_idx] + bg_true[c_idx] + clutter_rng.normal() * urban_sigma;
+            }
+            TensorStation {
+                position_m: pos,
+                measured_e: m,
+            }
+        })
+        .collect();
+    let res_tp = invert_tunnel_and_clutter(
+        &cluttered_stations,
+        [0.0, 5.0, -6000.0],
+        [-2.0, 2.5, 1.0, 1500.0],
+        urban_sigma,
+    );
+    let tp_err = if res_tp.threat == ThreatClass::SubterraneanTunnel {
+        (res_tp.tunnel_x_m - true_x)
+            .abs()
+            .max((res_tp.tunnel_depth_m - true_depth).abs())
+            .max(((res_tp.clutter.mass_kg - suv_mass) / suv_mass).abs())
+    } else {
+        99.0
+    };
+    checks.push(Check {
+        what: "joint inversion separates tunnel from 1800 kg SUV + 200 E bg",
+        off: tp_err,
+        limit: 0.15,
+    });
+
+    // 10. True Negative / Zero False Alarm: ONLY 2000 kg truck + 200 E bg + 0.10 E urban noise (NO tunnel!)
+    let truck_stations: Vec<TensorStation> = (-4..=4)
+        .map(|k| {
+            let pos = [k as f64 * 2.0, 0.0, 0.0];
+            let truck_e = point_mass(
+                &Point3::new(-2.0 * 1e3, 2.5 * 1e3, 1.0 * 1e3),
+                2000.0,
+                &Point3::new(pos[0] * 1e3, pos[1] * 1e3, pos[2] * 1e3),
+            )
+            .independent_e();
+            let mut m = [0.0; 5];
+            for c_idx in 0..5 {
+                m[c_idx] = truck_e[c_idx] + bg_true[c_idx] + clutter_rng.normal() * urban_sigma;
+            }
+            TensorStation {
+                position_m: pos,
+                measured_e: m,
+            }
+        })
+        .collect();
+    let res_tn = invert_tunnel_and_clutter(
+        &truck_stations,
+        [0.0, 5.0, -5000.0],
+        [-1.5, 2.2, 0.8, 1500.0],
+        urban_sigma,
+    );
+    let tn_ok = if res_tn.threat == ThreatClass::SurfaceClutterOnly {
+        0.0
+    } else {
+        1.0
+    };
+    checks.push(Check {
+        what: "GLRT rejects 2000 kg truck + 200 E bg (zero false tunnel alarm)",
+        off: tn_ok,
         limit: 0.0,
     });
 

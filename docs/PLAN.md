@@ -16,6 +16,7 @@ CortenForge 0.10.0.
 | Gate 4 + Mission | Constrained joint optimizer (`<= 12 kg`, `f0 >= 0.30 Hz`, `SF >= 3`, `sep >= 5x`), 3D full-tensor LM inversion, STL export | done 2026-12-22 |
 | Layer 2A | 6-DOF tensioned-beam & Vlasov warping mechanics, `TautBand` vs `TopHanging`, CortenForge `Tet10` 3D FEM & `MuJoCo` RK4 verification | done 2026-12-22 |
 | Layer 2B | First-principles electrostatic force-rebalance, 1 kHz AC-carrier trim (kills patch-potential back-action), derived CMRR, PID+notch stability | done 2026-12-22 |
+| Layer 2C | Clutter-robust VarPro multi-target 3D inversion (tunnel + vehicle + 200 E wall bg), analytical Fisher/CRLB (verified vs 120-trial MC), GLRT threat classifier | done 2026-12-22 |
 
 ## Key Physics Findings (all numbers from `cargo run`, 2026-12-22, 38/38 checks passing)
 
@@ -38,8 +39,7 @@ CortenForge 0.10.0.
    A 2 m diameter horizontal tunnel in 2500 kg/m³ rock gives **116.5 E @ 3 m**, **41.9 E @ 5 m**,
    **10.48 E @ 10 m** (exact infinite-cylinder model).
 
-## Next Engineering Deep Dives
+## Next Engineering Deep Dives (Layer 3 — Fabrication & Digital Twin)
 
-- **Layer 2C — Clutter-robust multi-target inversion:** Jointly invert buried tunnels/rooms
-  alongside unknown surface clutter (operators, vehicles, walls, sloped terrain) with Cramér-Rao
-  uncertainty bounds and false-alarm/clutter-rejection ROC curves.
+- **Layer 3A — Parametric CortenForge Assembly & Fabrication Package:** Full printable/wire-EDM/laser-silica CAD assembly (3-axis octahedral Invar-36 vacuum chamber, monolithic taut-band silica flexure blank, tungsten bobs, gold guard-ring electrode mounts) with `cf_mesh` printability/wall-thickness checks, BOM, and STEP/STL/3MF exports.
+- **Layer 3B — Coupled Time-Domain `cortenforge::sim::mujoco` Closed-Loop Digital Twin:** Simulate the actual 3-axis scissors dumbbells + PID+notch electrostatic servo + seismic floor shaking + passing tunnel/vehicle in time domain end-to-end.
