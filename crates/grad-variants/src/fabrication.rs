@@ -13,7 +13,7 @@ use nalgebra::{Point3, UnitQuaternion, Vector3};
 use serde::{Deserialize, Serialize};
 
 use grad_core::flexure::SuspensionTopology;
-use grad_core::gravity::Lumps;
+use grad_core::gravity::{EOTVOS, Lumps};
 use grad_core::materials::Material;
 
 use crate::crossed_bar::CrossedBarTorsion;
@@ -321,6 +321,160 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
     };
 
     (report, parts)
+}
+
+/// Diamond D3: True 3D solid-to-solid Newtonian self-gravity coupling of the actual Layer 3A
+/// flanged Invar-36 chamber + 0.85 mm-away electrode yokes acting on the real 3D dumbbell bar.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct AssemblySelfGravityReport {
+    /// Static equilibrium torque at `θ = 0` expressed as equivalent gradient, Eötvös (mirror-symmetric -> ~0).
+    pub static_bias_e: f64,
+    /// Near-field gravitational negative spring constant `∂τ_z/∂θ` from the 0.85 mm yokes + chamber, N·m/rad.
+    pub grav_spring_nm_rad: f64,
+    /// Fractional shift of mechanical torsional stiffness `|κ_grav_self| / κ_mech`.
+    pub grav_stiffness_fraction: f64,
+    /// Static fake gradient per µm of asymmetric `+Y` offset of ONE electrode yoke, E / µm.
+    pub yoke_offset_e_per_um: f64,
+    /// True 3D thermal-gradient drift of the full chamber + yokes acting on the 3D bar, E / mK.
+    pub assembly_grad_drift_e_per_mk: f64,
+    /// Number of source (chamber+yokes) and target (bar+bobs) voxels integrated.
+    pub source_voxels: usize,
+    pub target_voxels: usize,
+}
+
+/// Compute exact 3D solid-to-solid Newtonian self-gravity of the real Layer 3A flanged chamber
+/// + both 0.85 mm-away electrode yokes acting on the real 3D tungsten-bob dumbbell bar!
+#[must_use]
+pub fn analyze_assembly_self_gravity(design: &CrossedBarTorsion) -> AssemblySelfGravityReport {
+    let r_arm = design.bar_length_m * 500.0;
+    let q_mom = design.quadrupole_moment();
+    let kappa_mech = design.torsional_stiffness();
+    let cte = design.housing_material.cte;
+
+    // 1. Target 3D moving bar (2 tungsten bobs at ±r_arm + fused-silica beam/hub).
+    //    Use 0.75 mm voxels on the bobs and yokes so partial surface cells (`±0.375 mm`) stay
+    //    strictly separated across the 0.85 mm electrode gap (`0.375 + 0.375 = 0.75 < 0.85 mm`).
+    let bob_p = Lumps::new(
+        &build_tungsten_bob_solid(design).translate(Vector3::new(r_arm, 0.0, 0.0)),
+        design.mass_material.density,
+        0.75,
+    );
+    let bob_m = Lumps::new(
+        &build_tungsten_bob_solid(design).translate(Vector3::new(-r_arm, 0.0, 0.0)),
+        design.mass_material.density,
+        0.75,
+    );
+    let beam = Lumps::new(
+        &build_silica_bar_hub_solid(design),
+        design.flexure_material.density,
+        3.0,
+    );
+    let mut bar_lumps = Vec::with_capacity(bob_p.lumps.len() + bob_m.lumps.len() + beam.lumps.len());
+    bar_lumps.extend(bob_p.lumps);
+    bar_lumps.extend(bob_m.lumps);
+    bar_lumps.extend(beam.lumps);
+    let bar = Lumps {
+        cell: 0.75,
+        lumps: bar_lumps,
+    };
+
+    // 2. Source 3D stationary assembly: flanged Invar-36 chamber + 2 gold-plated electrode yokes
+    let chamber = Lumps::new(
+        &build_vacuum_chamber_solid(design),
+        design.housing_material.density,
+        6.0,
+    );
+    let yoke_p = Lumps::new(
+        &build_electrode_yoke_solid(design).translate(Vector3::new(r_arm, 0.0, 0.0)),
+        design.housing_material.density,
+        0.75,
+    );
+    let yoke_m = Lumps::new(
+        &build_electrode_yoke_solid(design).translate(Vector3::new(-r_arm, 0.0, 0.0)),
+        design.housing_material.density,
+        0.75,
+    );
+
+    let mut src_all = Vec::with_capacity(chamber.lumps.len() + yoke_p.lumps.len() + yoke_m.lumps.len());
+    src_all.extend_from_slice(&chamber.lumps);
+    src_all.extend_from_slice(&yoke_p.lumps);
+    src_all.extend_from_slice(&yoke_m.lumps);
+    let assembly = Lumps {
+        cell: 0.75,
+        lumps: src_all,
+    };
+
+    // (a) Nominal equilibrium static bias at θ = 0 (mirror symmetric -> ~0 E!)
+    let tau_0 = bar.torque_from_lumps(&assembly, &Point3::origin(), 0.05).z;
+    let static_bias_e = (tau_0 / q_mom) / EOTVOS;
+
+    // (b) Near-field gravitational spring constant ∂τ_z/∂θ (positive = destabilizing negative spring!)
+    let dtheta = 3.0e-4; // 0.3 mrad twist (~12-36 µm at bob, strictly clear of 0.85 mm gap)
+    let rot_p = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), dtheta);
+    let rot_m = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), -dtheta);
+    let tau_tp = bar
+        .rotated_about(&Point3::origin(), &rot_p)
+        .torque_from_lumps(&assembly, &Point3::origin(), 0.05)
+        .z;
+    let tau_tm = bar
+        .rotated_about(&Point3::origin(), &rot_m)
+        .torque_from_lumps(&assembly, &Point3::origin(), 0.05)
+        .z;
+    let grav_spring_nm_rad = (tau_tp - tau_tm) / (2.0 * dtheta);
+    let grav_stiffness_fraction = grav_spring_nm_rad.abs() / kappa_mech;
+
+    // (c) Yoke placement offset sensitivity: shift `+X` yoke along `+Y` by ±0.02 mm (20 µm)
+    let dy_mm = 0.02;
+    let tau_yp = bar
+        .torque_from_lumps(&yoke_p.translated(&Vector3::new(0.0, dy_mm, 0.0)), &Point3::origin(), 0.05)
+        .z;
+    let tau_ym = bar
+        .torque_from_lumps(&yoke_p.translated(&Vector3::new(0.0, -dy_mm, 0.0)), &Point3::origin(), 0.05)
+        .z;
+    let dtau_per_mm = (tau_yp - tau_ym) / (2.0 * dy_mm);
+    let yoke_offset_e_per_um = ((dtau_per_mm.abs() * 1e-3) / q_mom) / EOTVOS;
+
+    // (d) True 3D thermal-gradient drift across the entire chamber + yokes (linear ΔT along 45° XY,
+    //     breaking mirror symmetry and pulling bobs asymmetrically!)
+    let (mut y_min, mut y_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (at, _) in &assembly.lumps {
+        y_min = y_min.min(at.y);
+        y_max = y_max.max(at.y);
+    }
+    let span = (y_max - y_min).max(1.0);
+    let thermal_warp = |dt_grad: f64| -> Lumps {
+        Lumps {
+            cell: assembly.cell,
+            lumps: assembly
+                .lumps
+                .iter()
+                .map(|(at, m)| {
+                    let axis = Vector3::new(1.0, 1.0, 0.0).normalize();
+                    let u = at.coords.dot(&axis);
+                    let r_perp = at.coords - axis * u;
+                    let local_dt = dt_grad * (u / span);
+                    let du = 0.5 * cte * local_dt * u;
+                    let dr_perp = r_perp * (cte * local_dt);
+                    (Point3::from(at.coords + axis * du + dr_perp), *m)
+                })
+                .collect(),
+        }
+    };
+    let dt = 10.0; // 10 K central difference for clean f64 accuracy
+    let tau_dt_p = bar.torque_from_lumps(&thermal_warp(dt), &Point3::origin(), 0.05).z;
+    let tau_dt_m = bar.torque_from_lumps(&thermal_warp(-dt), &Point3::origin(), 0.05).z;
+    let dtau_per_k = (tau_dt_p - tau_dt_m) / (2.0 * dt);
+    let assembly_grad_drift_e_per_mk = ((dtau_per_k.abs() * 1e-3) / q_mom) / EOTVOS;
+
+    AssemblySelfGravityReport {
+        static_bias_e,
+        grav_spring_nm_rad,
+        grav_stiffness_fraction,
+        yoke_offset_e_per_um,
+        assembly_grad_drift_e_per_mk,
+        source_voxels: assembly.lumps.len(),
+        target_voxels: bar.lumps.len(),
+    }
 }
 
 /// Export all fabricated BOM parts as **binary `.stl` AND `.3mf`**, plus cutaway assembly preview

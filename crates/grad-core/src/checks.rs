@@ -263,6 +263,16 @@ fn mass_and_inertia() -> Vec<Check> {
     let inertia = db_lumps.inertia_about(&Point3::origin());
     let exact_tau_z = (inertia[(1, 1)] - inertia[(0, 0)]) * gamma_xy;
 
+    // Check solid-to-solid `torque_from_lumps` against Newton's Shell Theorem & exact point-mass torque!
+    // Place an off-axis 1 kg steel ball at (60, 45, 0) mm pulling on the 3D CortenForge dumbbell!
+    let src_pos = Point3::new(60.0, 45.0, 0.0);
+    let src_ball = Lumps::new(&Solid::sphere(12.0).translate(src_pos.coords), STEEL, 0.5);
+    let tau_s2s = db_lumps.torque_from_lumps(&src_ball, &Point3::origin(), 5.0);
+    let tau_exact_ball = db_lumps.torque_about(&Point3::origin(), |p| {
+        exact::ball(&src_pos, 12.0, STEEL, p).g
+    });
+    let s2s_err = (tau_s2s - tau_exact_ball).norm() / tau_exact_ball.norm();
+
     vec![
         Check {
             what: "mass of hollowed rod vs exact",
@@ -287,6 +297,11 @@ fn mass_and_inertia() -> Vec<Check> {
         Check {
             what: "CortenForge dumbbell I_zz vs exact parallel-axis",
             off: (izz / (2.0 * exact::ball_mass(10.0, STEEL) * (0.04f64.powi(2) + 0.4 * 0.010f64.powi(2))) - 1.0).abs(),
+            limit: 2e-3,
+        },
+        Check {
+            what: "3D solid-to-solid torque_from_lumps vs exact Shell Theorem",
+            off: s2s_err,
             limit: 2e-3,
         },
     ]

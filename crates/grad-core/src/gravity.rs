@@ -218,6 +218,70 @@ impl Lumps {
         tau
     }
 
+    /// Exact 3D solid-to-solid Newtonian gravitational torque (N·m) exerted BY `source` lumps
+    /// ON `self` lumps, about `pivot` (mm). Parallelized with `rayon` over target lumps.
+    ///
+    /// # Panics
+    /// If any source-target voxel pair is closer than `min_sep_mm` (prevents self-overlap singularity).
+    #[must_use]
+    pub fn torque_from_lumps(&self, source: &Self, pivot: &Point3<f64>, min_sep_mm: f64) -> Vector3<f64> {
+        let min_sep2 = min_sep_mm * min_sep_mm;
+        let (tau, nearest2) = self
+            .lumps
+            .par_iter()
+            .fold(
+                || (Vector3::zeros(), f64::INFINITY),
+                |(mut acc_tau, mut near2), (p_tgt, m_tgt)| {
+                    let r_tgt = (p_tgt - pivot) * MM;
+                    let mut g_at_tgt = Vector3::zeros();
+                    for (p_src, m_src) in &source.lumps {
+                        let d_mm = p_src - p_tgt;
+                        let r2_mm = d_mm.norm_squared();
+                        near2 = near2.min(r2_mm);
+                        let d_m = d_mm * MM;
+                        let r2_m = d_m.norm_squared();
+                        let gm_r3 = G * *m_src / (r2_m * r2_m.sqrt());
+                        g_at_tgt += d_m * gm_r3;
+                    }
+                    acc_tau += r_tgt.cross(&(g_at_tgt * *m_tgt));
+                    (acc_tau, near2)
+                },
+            )
+            .reduce(
+                || (Vector3::zeros(), f64::INFINITY),
+                |(t1, n1), (t2, n2)| (t1 + t2, n1.min(n2)),
+            );
+        assert!(
+            nearest2 >= min_sep2,
+            "solid-to-solid voxel separation {:.3} mm < min_sep {:.3} mm",
+            nearest2.sqrt(),
+            min_sep_mm
+        );
+        tau
+    }
+
+    /// Rotate all lumps rigidly about `pivot` (mm) by quaternion `rot`, preserving mass.
+    #[must_use]
+    pub fn rotated_about(&self, pivot: &Point3<f64>, rot: &nalgebra::UnitQuaternion<f64>) -> Self {
+        Self {
+            cell: self.cell,
+            lumps: self
+                .lumps
+                .iter()
+                .map(|(at, m)| (pivot + rot.transform_vector(&(at - pivot)), *m))
+                .collect(),
+        }
+    }
+
+    /// Translate all lumps rigidly by `delta_mm`, preserving mass.
+    #[must_use]
+    pub fn translated(&self, delta_mm: &Vector3<f64>) -> Self {
+        Self {
+            cell: self.cell,
+            lumps: self.lumps.iter().map(|(at, m)| (at + delta_mm, *m)).collect(),
+        }
+    }
+
     /// Gravity of all cubes at `p` (mm).
     ///
     /// # Panics

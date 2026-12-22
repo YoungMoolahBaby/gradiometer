@@ -25,7 +25,9 @@ use grad_mission::optimizer::{DesignConstraints, optimize_crossed_bar};
 use grad_mission::planner::{SurveySpec, plan_corridor_survey};
 use grad_mission::scene::SecurityScene;
 use grad_variants::crossed_bar::CrossedBarTorsion;
-use grad_variants::fabrication::{build_fabrication_package, export_fabrication_package};
+use grad_variants::fabrication::{
+    analyze_assembly_self_gravity, build_fabrication_package, export_fabrication_package,
+};
 use grad_variants::standard_portfolio;
 use nalgebra::Point3;
 
@@ -499,6 +501,21 @@ fn main() {
         fab_rep.clearances.bob_to_chamber_wall_mm,
         fab_rep.clearances.bar_to_endcap_mm,
         fab_rep.clearances.all_clear
+    );
+    let d3 = analyze_assembly_self_gravity(&opt.optimized_design);
+    println!("\n=== Diamond D3: True 3D Solid-to-Solid Self-Gravity (Chamber + 0.85 mm Yokes -> 3D Bar) ===");
+    println!(
+        "  Integrated {} source x {} bar voxels | static bias = {:+.4} E (symmetric null)",
+        d3.source_voxels, d3.target_voxels, d3.static_bias_e
+    );
+    println!(
+        "  Near-field grav negative spring = {:+.2e} N·m/rad ({:.2e} of κ_mech) | 1 µm yoke offset = {:.3} E/µm",
+        d3.grav_spring_nm_rad, d3.grav_stiffness_fraction, d3.yoke_offset_e_per_um
+    );
+    println!(
+        "  Full 3D Invar-36 assembly asymmetric CTE drift = {:.5} E/mK ({:.5} E @ 2 mK field grad)",
+        d3.assembly_grad_drift_e_per_mk,
+        d3.assembly_grad_drift_e_per_mk * 2.0
     );
 
     // 8. Layer 4B: 100 m Border-Corridor Mission Sweep Comparison (All Frontier Classes)

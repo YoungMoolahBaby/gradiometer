@@ -8,7 +8,7 @@ use grad_core::gravity::{EOTVOS, G0, Lumps, MM};
 use grad_core::variant::GradiometerVariant;
 
 use crate::crossed_bar::CrossedBarTorsion;
-use crate::fabrication::build_fabrication_package;
+use crate::fabrication::{analyze_assembly_self_gravity, build_fabrication_package};
 use crate::gas::GeometricAntiSpring;
 use crate::linear::LinearVertical;
 use crate::quantum_atom::{ColdAtomQuantum, RB87_K_EFF};
@@ -125,6 +125,28 @@ pub fn all() -> Vec<Check> {
         what: "Layer 3A CAD: all internal bob/chamber/endcap clearances pass",
         off: if fab_rep.clearances.all_clear { 0.0 } else { 1.0 },
         limit: 0.0,
+    });
+
+    // 5b. Diamond D3: True 3D solid-to-solid self-gravity of flanged chamber + 0.85 mm yokes on 3D bar
+    let d3 = analyze_assembly_self_gravity(&cb);
+    checks.push(Check {
+        what: "Diamond D3: symmetric chamber+yokes static bias ~0 E (<0.05 E)",
+        off: d3.static_bias_e.abs(),
+        limit: 0.05,
+    });
+    checks.push(Check {
+        what: "Diamond D3: 0.85 mm yokes produce positive destabilizing ∂τ/∂θ",
+        off: if d3.grav_spring_nm_rad > 0.0 && d3.grav_stiffness_fraction < 1e-4 {
+            0.0
+        } else {
+            1.0
+        },
+        limit: 0.0,
+    });
+    checks.push(Check {
+        what: "Diamond D3: full 3D assembly CTE drift < 0.01 E/mK (Invar-36)",
+        off: d3.assembly_grad_drift_e_per_mk,
+        limit: 0.01,
     });
 
     // 6. Layer 4A Frontier Reference Checks: Cold-Atom ⁸⁷Rb QPN & Cryogenic 4.2 K SGG
