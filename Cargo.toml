@@ -3,8 +3,16 @@ name = "gradiometer"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Making a gradiometer, modelled with CortenForge"
+description = "A gravity gradiometer for finding tunnels and hidden rooms, modelled with CortenForge"
 publish = false
 
 [dependencies]
 cortenforge = "0.10.0"
+nalgebra = "0.34" # the version cf_design uses
+
+# Optimise the dependencies even in dev builds: walking a shape cell by cell is slow without it.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
