@@ -31,4 +31,6 @@ Notes from using the published `cortenforge` 0.10.0 crates. Paths are under
   `1e-9 N`; setting `tol = 1e-10` triggers an Armijo stall at machine precision. Scaling
   `cfg.tol = (applied_force * 1e-6).max(1e-6)` converges cleanly.
 - **works** (2026-12-22): `cortenforge::sim::mujoco` (`sim::bridge::load_xml` + `step_checked`,
-  RK4 integrator) matches the 6-DOF analytical torsion frequency (`0.3000 Hz`) to `1.2e-4`.
+  RK4 integrator) matches the 6-DOF analytical torsion frequency (`0.3000 Hz`) to `1.2e-4`, and
+  cleanly drives 4-DOF closed-loop `data.qfrc_applied` nonlinear electrostatic rebalance at 200 Hz
+  (7,000 RK4 steps in <0.15 s).

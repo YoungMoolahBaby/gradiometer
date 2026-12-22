@@ -15,6 +15,7 @@ use grad_core::fem::{mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_
 use grad_core::gravity::point_mass;
 use grad_core::materials::FUSED_SILICA;
 use grad_core::tolerance::Rng;
+use grad_core::twin::{DigitalTwinConfig, run_closed_loop_twin};
 use grad_core::variant::{GradiometerVariant, export_solid_stl};
 use grad_mission::clutter::invert_tunnel_and_clutter;
 use grad_mission::detection::{evaluate_detection, max_detection_depth_m};
@@ -373,6 +374,49 @@ fn main() {
     println!(
         "  Clutter-only control (NO tunnel): Verdict = {:?} (GLRT Δχ² = {:.1}, SUV mass = {:.0} kg)",
         tn_res.threat, tn_res.glrt_delta_chi2, tn_res.clutter.mass_kg
+    );
+
+    // 6. Layer 3B: Live 4-DOF Closed-Loop MuJoCo Digital Twin of the Gate 4 Optimized Head
+    println!("\n=== Layer 3B: 4-DOF Closed-Loop MuJoCo Digital Twin (200 Hz PID+Notch + Nonlinear ES) ===");
+    let twin_cfg = DigitalTwinConfig {
+        bar_length_m: d.bar_length_m,
+        bar_mass_kg: d.bar_mass_kg(),
+        izz_kg_m2: d.bar_inertia_zz(),
+        iyy_kg_m2: d.principal_inertias()[1],
+        quadrupole_kg_m2: d.quadrupole_moment(),
+        kappa_mech_nm_rad: m6.kappa_total,
+        f0_hz: m6.f_torsion_hz,
+        q_eff: d.effective_q(),
+        f_para_hz: m6.min_parasitic_hz,
+        para_coupling: 1.0e-3,
+        bar1_raw_mismatch: 0.02, // 2% raw machining mismatch trimmed live by nonlinear electrostatics!
+        enable_es_trim: true,
+        actuator: d.actuator,
+        dt_s: 0.005,
+    };
+    let twin_rep = run_closed_loop_twin(
+        &twin_cfg,
+        35.0,
+        |_| 10.48, // 10 m deep smuggling tunnel
+        |t| {
+            1.0e-6
+                * ((2.0 * std::f64::consts::PI * 0.4 * t).sin()
+                    + (2.0 * std::f64::consts::PI * m6.min_parasitic_hz * t).sin())
+        },
+    )
+    .expect("MuJoCo digital twin run");
+    println!(
+        "  35 s live run (10.48 E tunnel + 1000 E shake @ 0.4 & {:.2} Hz + 2% raw mismatch):",
+        m6.min_parasitic_hz
+    );
+    println!(
+        "    Recovered = {:.3} E (RMS err = {:.4} E) | peak tip disp = {:.2e} m | trim Vb = {:.2} V | ctrl peak = {:.2e} V | stable = {}",
+        twin_rep.recovered_gradient_e,
+        twin_rep.settled_rms_error_e,
+        twin_rep.peak_tip_disp_m,
+        twin_rep.bar1_trim_v,
+        twin_rep.peak_ctrl_v,
+        twin_rep.stable
     );
 
     if let Some(path) = json_path {

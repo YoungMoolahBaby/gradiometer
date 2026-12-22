@@ -20,6 +20,7 @@ use crate::noise::{DampingModel, ROOM_TEMP_K, boxcar_rms, linear_thermal_accel_a
 use crate::self_gravity::{analyze_lumps, scale_lumps_constant_mass};
 use crate::servo::{ElectrostaticActuatorSpec, analyze_crossed_bar_servo};
 use crate::tolerance::Rng;
+use crate::twin::{DigitalTwinConfig, run_closed_loop_twin};
 
 /// One physics verification check: actual error vs allowed limit.
 #[derive(Debug, Clone)]
@@ -633,10 +634,86 @@ fn servo_and_electrostatics() -> Vec<Check> {
     ]
 }
 
+fn digital_twin_mujoco() -> Vec<Check> {
+    let izz = 1.8e-4;
+    let f0 = 0.30;
+    let kappa = (2.0 * PI * f0).powi(2) * izz;
+    let base_cfg = DigitalTwinConfig {
+        bar_length_m: 0.080,
+        bar_mass_kg: 0.112,
+        izz_kg_m2: izz,
+        iyy_kg_m2: izz,
+        quadrupole_kg_m2: 0.96 * izz,
+        kappa_mech_nm_rad: kappa,
+        f0_hz: f0,
+        q_eff: 1.0e6,
+        f_para_hz: 1.88,
+        para_coupling: 1.0e-3,
+        bar1_raw_mismatch: 0.0,
+        enable_es_trim: true,
+        actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
+        dt_s: 0.005, // 200 Hz DSP loop
+    };
+
+    // 1. Step tracking of a 10.48 E tunnel signal in 4-DOF closed-loop MuJoCo twin
+    //    (integrator time constant τ_i = 10/ω_c ≈ 2.45 s -> 35 s settles to < 0.2%)
+    let step_rep = run_closed_loop_twin(&base_cfg, 35.0, |_| 10.48, |_| 0.0)
+        .expect("MuJoCo closed-loop step sim");
+    let step_err = ((step_rep.recovered_gradient_e - 10.48) / 10.48).abs();
+
+    // 2. Massive 1000 E-equiv rotational shaking (0.4 Hz + 1.88 Hz parasitic resonance!) on top of 10.48 E
+    let shake_rep = run_closed_loop_twin(
+        &base_cfg,
+        35.0,
+        |_| 10.48,
+        |t| 1.0e-6 * ((2.0 * PI * 0.4 * t).sin() + (2.0 * PI * 1.88 * t).sin()),
+    )
+    .expect("MuJoCo seismic shake sim");
+    let shake_err = ((shake_rep.recovered_gradient_e - 10.48) / 10.48).abs();
+
+    // 3. Live nonlinear electrostatic stiffness trim: +2% raw mismatch on Bar 1 -> trim collapses
+    //    angular seismic leakage vs untrimmed!
+    let mut untrimmed = base_cfg;
+    untrimmed.bar1_raw_mismatch = 0.02;
+    untrimmed.enable_es_trim = false;
+    let mut trimmed = untrimmed;
+    trimmed.enable_es_trim = true;
+
+    let alpha_test = |t: f64| 5.0e-6 * (2.0 * PI * 0.25 * t).sin(); // 5000 E angular shake
+    let r_untrim = run_closed_loop_twin(&untrimmed, 16.0, |_| 0.0, alpha_test)
+        .expect("MuJoCo untrimmed sim");
+    let r_trim = run_closed_loop_twin(&trimmed, 16.0, |_| 0.0, alpha_test)
+        .expect("MuJoCo trimmed sim");
+    let trim_reduction = r_trim.settled_rms_error_e / r_untrim.settled_rms_error_e.max(1e-12);
+
+    vec![
+        Check {
+            what: "MuJoCo 4-DOF closed-loop twin recovers 10.48 E step",
+            off: if step_rep.stable { step_err } else { 1.0 },
+            limit: 1e-2,
+        },
+        Check {
+            what: "MuJoCo twin holds bar tip null (<1 nm) under rebalance",
+            off: step_rep.peak_tip_disp_m,
+            limit: 1e-9,
+        },
+        Check {
+            what: "MuJoCo twin rejects 1000 E shake (incl. 1.88 Hz parasitic)",
+            off: if shake_rep.stable { shake_err } else { 1.0 },
+            limit: 2e-2,
+        },
+        Check {
+            what: "live nonlinear electrostatic trim cuts 2% mismatch leakage >50x",
+            off: if r_trim.stable { trim_reduction } else { 1.0 },
+            limit: 2e-2,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 10] = [
+    let groups: [fn() -> Vec<Check>; 11] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -647,6 +724,7 @@ pub fn all() -> Vec<Check> {
         noise_and_rng,
         flexure_fem_and_mujoco,
         servo_and_electrostatics,
+        digital_twin_mujoco,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));
