@@ -232,15 +232,15 @@ impl GradiometerVariant for LinearVertical {
             None,
         );
 
-        // Tolerance Monte Carlo (Gate 1)
+        // Tolerance Monte Carlo (Gate 1) + Diamond D4 frequency-dependent USGS seismic PSD
         let (lin_tol, ang_tol) = self.run_tolerance_mc(mc_samples);
         let linear_vib_e = boxcar_rms(
-            |_| env.linear_vib_asd * lin_tol.p95_mismatch / (self.baseline_m * EOTVOS),
+            |f| env.linear_vib_asd_at(f) * lin_tol.p95_mismatch / (self.baseline_m * EOTVOS),
             dwell_s,
             None,
         );
         let angular_vib_e = boxcar_rms(
-            |_| env.angular_accel_asd * 0.5 * ang_tol.p95_mismatch / EOTVOS,
+            |f| env.angular_accel_asd_at(f) * 0.5 * ang_tol.p95_mismatch / EOTVOS,
             dwell_s,
             None,
         );

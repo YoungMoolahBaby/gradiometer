@@ -186,6 +186,7 @@ pub fn build_single_axis_cutaway_solid(d: &CrossedBarTorsion) -> Solid {
         .union(yoke_xm)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mesh_and_validate(
     part_id: &str,
     name: &str,

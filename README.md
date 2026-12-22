@@ -5,10 +5,11 @@ targeting security void, tunnel, hidden-room, and shielded-mass detection, model
 [CortenForge](https://github.com/via-balaena/CortenForge) 0.10.0.
 
 ```
-cargo test --workspace            # 85/85 verified physics, FEM, MuJoCo, servo, TED/vacuum, EM, 3D self-grav & CAD checks
-cargo run                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–4B + D1–D3
-cargo run -- --json report.json   # export machine-readable scorecard + optimization JSON
-cargo run -- --fab out_fab/       # export watertight STL + 3MF BOM parts, cutaway assembly & bom.json
+cargo test --workspace                            # 89/89 verified physics, FEM, MuJoCo, servo, TED/vacuum, EM, 3D self-grav, USGS seismic & CAD checks
+cargo clippy --workspace --all-targets -- -D warnings  # zero-warning CI gate
+cargo run                                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–4B + D1–D4
+cargo run -- --json report.json                   # export machine-readable scorecard + optimization JSON
+cargo run -- --fab out_fab/                       # export watertight STL + 3MF BOM parts, cutaway assembly & bom.json
 ```
 
 ## Workspace Architecture (Core + Pluggable Variations)
@@ -27,26 +28,26 @@ cargo run -- --fab out_fab/       # export watertight STL + 3MF BOM parts, cutaw
   6. `superconducting` — Cryogenic 4.2 K Niobium + DC-SQUID Superconducting SGG (Paik/Moody class)
 - **`crates/grad-mission`**: 3D security scenes, Neyman-Pearson detection, clutter-robust VarPro 3D full-tensor inversion + Fisher/CRLB + GLRT threat classifier, Gate 4 optimizer, and 100 m security corridor survey planner.
 
-## Key Results (`cargo run`, 2026-12-22, 85/85 physics checks passing)
+## Key Results (`cargo run`, 2026-12-22, 89/89 physics checks passing, USGS Peterson NHNM)
 
 ### 100 m Border-Corridor Sweep (10 m deep 2 m tunnel, >=5σ worst-case, <=0.25 m depth 1σ)
 
 | Class | Head Mass | Spacing | Dwell | Floor (E) | Worst SNR | Depth 1σ | Sweep Time | Meets Spec |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
-| `crossed_bar_opt` *(room-temp)* | **9.4 kg** *(10.9 kg flanged)* | 5.0 m | 5 s | **0.021 E** | **593.6σ** | **0.015 m** | **7.0 min** | **YES** |
-| `rag_ftg` *(room-temp, mobile king)* | 27.8 kg | 5.0 m | 10 s | 0.283 E | 44.2σ | 0.203 m | 8.8 min | **YES** |
+| `crossed_bar_opt` *(room-temp)* | **9.4 kg** *(10.9 kg flanged)* | 5.0 m | 5 s | **0.009 E** | **1388.2σ** | **0.006 m** | **7.0 min** | **YES** |
+| `rag_ftg` *(room-temp, 2ω lock-in)* | 27.8 kg | 5.0 m | 10 s | 0.283 E | 44.2σ | 0.203 m | 8.8 min | **YES** |
 | `quantum_rb87` *(Nature 2022 class)* | 51.2 kg | 2.5 m | 300 s | 1.257 E | 8.0σ | 1.011 m | 215.2 min | NO |
 | `quantum_lmt4` *(next-gen 4ħk)* | 86.7 kg | 5.0 m | 5 s | 0.287 E | 30.3σ | 0.206 m | 7.0 min | **YES** |
-| `sgg_4k_squid` *(4.2 K cryo)* | 68.0 kg | 5.0 m | 5 s | **0.009 E** | **1342.9σ** | **0.007 m** | **7.0 min** | **YES** |
+| `sgg_4k_squid` *(4.2 K cryo)* | 68.0 kg | 5.0 m | 5 s | **0.009 E** | **1343.0σ** | **0.007 m** | **7.0 min** | **YES** |
 
 | Variant | Quiet (60 s) | Urban (60 s) | Portal (30 s) | Mobile (10 s) | 1g Sag | Primary Bottleneck |
 |---|---:|---:|---:|---:|---:|---|
-| `linear_1000hz` (study) | 3237 E | 6092 E | 1853 E | 25515 E | 0.000 mm | 1g `dE/dT` drift |
-| `linear_10hz` | 2252 E | 5629 E | 225 E | 1971 E | 2.484 mm | 1g `dE/dT` drift |
-| `gas_elinvar` | 863 E | 2158 E | 86.3 E | 5144 E | 0.276 mm | 1g `dE/dT` drift |
-| `crossed_bar_ft` (3-axis) | **0.003 E** | **0.099 E** | **0.003 E** | 15.72 E | **0.001 mm** | centrif / lin_vib |
-| `crossed_bar_opt` (9.36 kg) | **0.009 E** | — | — | — | **0.001 mm** | portable constrained |
-| `rag_ftg` (3-disk 2ω) | 0.116 E | 0.139 E | 0.164 E | **4.53 E** | 0.324 mm* | optical readout / vib |
+| `linear_1000hz` (study) | 3237 E | 6091 E | 1853 E | 25606 E | 0.000 mm | 1g `dE/dT` drift |
+| `linear_10hz` | 2252 E | 5629 E | 225 E | 1975 E | 2.484 mm | 1g `dE/dT` drift |
+| `gas_elinvar` | 863 E | 2157 E | 86.3 E | 5162 E | 0.276 mm | 1g `dE/dT` drift |
+| `crossed_bar_ft` (3-axis) | **0.001 E** | **0.076 E** | **0.001 E** | 15.77 E | **0.001 mm** | centrif / lin_vib |
+| `crossed_bar_opt` (9.36 kg) | **0.007 E** | **0.115 E** | — | — | **0.001 mm** | portable constrained |
+| `rag_ftg` (3-disk 2ω) | 0.116 E | 0.139 E | 0.164 E | **6.91 E** | 0.324 mm* | optical readout / vib |
 
 *\*`rag_ftg` sag is closed-loop-nulled `1ω` dynamic component on canted umbrella disks.*
 

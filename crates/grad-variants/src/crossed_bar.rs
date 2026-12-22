@@ -427,12 +427,12 @@ impl GradiometerVariant for CrossedBarTorsion {
         );
 
         let linear_vib_e = boxcar_rms(
-            |_| env.linear_vib_asd * servo.derived_lin_mismatch / (self.bar_length_m * EOTVOS),
+            |f| env.linear_vib_asd_at(f) * servo.derived_lin_mismatch / (self.bar_length_m * EOTVOS),
             dwell_s,
             None,
         );
         let angular_vib_e = boxcar_rms(
-            |_| env.angular_accel_asd * servo.derived_ang_mismatch / EOTVOS,
+            |f| env.angular_accel_asd_at(f) * servo.derived_ang_mismatch / EOTVOS,
             dwell_s,
             None,
         );

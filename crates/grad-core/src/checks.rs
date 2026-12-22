@@ -24,6 +24,7 @@ use crate::magnetics::{
 };
 use crate::materials::{AL_6061, FUSED_SILICA};
 use crate::noise::{DampingModel, ROOM_TEMP_K, boxcar_rms, linear_thermal_accel_asd};
+use crate::seismic::{nhnm_asd, nhnm_db, nlnm_asd, nlnm_db};
 use crate::self_gravity::{analyze_lumps, scale_lumps_constant_mass};
 use crate::servo::{ElectrostaticActuatorSpec, analyze_crossed_bar_servo};
 use crate::tolerance::Rng;
@@ -868,10 +869,80 @@ fn magnetics_and_shielding() -> Vec<Check> {
     ]
 }
 
+fn seismic_peterson_psd() -> Vec<Check> {
+    // 1. Exact USGS Peterson (1993) table anchors (Tables 1 & 2)
+    let err_nlnm_1 = (nlnm_db(1.0 / 0.17) - (-166.70)).abs();
+    let err_nlnm_2 = (nlnm_db(1.0 / 4.30) - (-141.10)).abs();
+    let err_nlnm_3 = (nlnm_db(1.0 / 45.0) - (-187.50)).abs();
+    let expected_nhnm = -150.34 - 80.50 * 0.22_f64.log10();
+    let err_nhnm = (nhnm_db(1.0 / 0.22) - expected_nhnm).abs();
+    let anchor_err = err_nlnm_1.max(err_nlnm_2).max(err_nlnm_3).max(err_nhnm);
+
+    // 2. Secondary ocean microseism peak (0.15-0.20 Hz) > 10x quiet trough (0.03 Hz) on both models
+    let microseism_ok = if nlnm_asd(0.20) > 10.0 * nlnm_asd(0.03)
+        && nhnm_asd(0.20) > 10.0 * nhnm_asd(0.03)
+        && nhnm_asd(0.15) > 10.0 * nhnm_asd(0.03)
+    {
+        0.0
+    } else {
+        1.0
+    };
+
+    // 3. NHNM strictly exceeds NLNM across the entire seismic band (0.002..10 Hz)
+    let mut hi_gt_lo_ok = 0.0;
+    for i in 0..50 {
+        let f = 0.002 * (5000.0_f64).powf(i as f64 / 49.0);
+        if !(nhnm_asd(f) > nlnm_asd(f) && nlnm_asd(f) > 0.0) {
+            hi_gt_lo_ok = 1.0;
+            break;
+        }
+    }
+
+    // 4. All 4 deployment environments return positive finite ASD across 1e-4..50 Hz & urban > quiet
+    let mut env_ok = 0.0;
+    for env in Environment::all() {
+        for &f in &[1e-4, 0.01, 0.03, 0.15, 0.30, 1.0, 10.0, 50.0] {
+            let lin = env.linear_vib_asd_at(f);
+            let ang = env.angular_accel_asd_at(f);
+            if !(lin.is_finite() && lin > 0.0 && ang.is_finite() && ang > 0.0) {
+                env_ok = 1.0;
+            }
+        }
+    }
+    if Environment::PORTABLE_URBAN.linear_vib_asd_at(0.15)
+        <= Environment::PORTABLE_QUIET.linear_vib_asd_at(0.15)
+    {
+        env_ok = 1.0;
+    }
+
+    vec![
+        Check {
+            what: "USGS Peterson (1993) NLNM & NHNM table anchors exact",
+            off: anchor_err,
+            limit: 1e-12,
+        },
+        Check {
+            what: "ocean microseism peak (0.15-0.20 Hz) >10x quiet trough (0.03 Hz)",
+            off: microseism_ok,
+            limit: 0.0,
+        },
+        Check {
+            what: "USGS NHNM strictly exceeds NLNM across 0.002..10 Hz",
+            off: hi_gt_lo_ok,
+            limit: 0.0,
+        },
+        Check {
+            what: "all 4 deployment seismic PSDs finite positive & urban > quiet",
+            off: env_ok,
+            limit: 0.0,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 13] = [
+    let groups: [fn() -> Vec<Check>; 14] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -885,6 +956,7 @@ pub fn all() -> Vec<Check> {
         digital_twin_mujoco,
         dissipation_and_vacuum,
         magnetics_and_shielding,
+        seismic_peterson_psd,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));

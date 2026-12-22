@@ -8,13 +8,16 @@
 use serde::{Deserialize, Serialize};
 
 use crate::gravity::EOTVOS;
+use crate::seismic::SeismicProfile;
 
 /// Operating environment for a security gradiometer deployment.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Environment {
     pub id: &'static str,
     pub name: &'static str,
-    /// Typical linear acceleration ASD in the measurement band, `(m/s²) / sqrt(Hz)`.
+    /// Frequency-dependent seismic/platform vibration spectrum model (Diamond D4).
+    pub seismic: SeismicProfile,
+    /// Reference linear acceleration ASD scale, `(m/s²) / sqrt(Hz)`.
     pub linear_vib_asd: f64,
     /// Typical angular acceleration ASD of the platform, `(rad/s²) / sqrt(Hz)`.
     pub angular_accel_asd: f64,
@@ -41,8 +44,9 @@ impl Environment {
     /// Quiet field tripod (border/rural site, remote operator, modest thermal jacket).
     pub const PORTABLE_QUIET: Self = Self {
         id: "portable_quiet",
-        name: "Portable Tripod (Quiet Field)",
-        linear_vib_asd: 1.0e-5,    // ~1 µg/√Hz (between USGS NLNM ~1e-8 and NHNM ~1e-5 at 0.1-1 Hz)
+        name: "Portable Tripod (Quiet Field, USGS NHNM)",
+        seismic: SeismicProfile::PetersonNhnm,
+        linear_vib_asd: 1.0e-5,    // reference scale; actual spectrum follows USGS Peterson NHNM
         angular_accel_asd: 1.0e-6, // ~1 µrad/s²/√Hz ground tilt microseisms
         rotation_rate_rad_s: 1.0e-7,
         gyro_residual_rad_s: 1.0e-7, // ~0.1 deg compass heading error against Earth's Ω_E = 7.29e-5 rad/s
@@ -58,6 +62,7 @@ impl Environment {
     pub const PORTABLE_URBAN: Self = Self {
         id: "portable_urban",
         name: "Portable Tripod (Urban / Building)",
+        seismic: SeismicProfile::UrbanBuilding,
         linear_vib_asd: 1.0e-3,    // ~100 µg/√Hz typical floor vibration
         angular_accel_asd: 5.0e-5, // floor rocking
         rotation_rate_rad_s: 5.0e-6,
@@ -74,6 +79,7 @@ impl Environment {
     pub const FIXED_PORTAL: Self = Self {
         id: "fixed_portal",
         name: "Fixed Perimeter / Cargo Portal",
+        seismic: SeismicProfile::IsolatedPier,
         linear_vib_asd: 3.0e-5,    // isolated concrete plinth near road/portal
         angular_accel_asd: 2.0e-6, // rigid pier
         rotation_rate_rad_s: 1.0e-7,
@@ -90,6 +96,7 @@ impl Environment {
     pub const MOBILE_VEHICLE: Self = Self {
         id: "mobile_vehicle",
         name: "Mobile Rover / Vehicle (Gimbal + FOG)",
+        seismic: SeismicProfile::MobileChassis,
         linear_vib_asd: 1.0e-1,    // ~10 mg/√Hz after passive vehicle suspension isolation
         angular_accel_asd: 1.0e-3, // residual gimbal jitter
         rotation_rate_rad_s: 1.0e-3, // ~0.057 deg/s residual gimbal drift/turning
@@ -120,5 +127,17 @@ impl Environment {
         let w = self.rotation_rate_rad_s.abs();
         let dw = self.gyro_residual_rad_s.abs();
         (2.0 * w * dw + dw * dw) / EOTVOS
+    }
+
+    /// Frequency-dependent linear acceleration ASD at `freq_hz`, `(m/s²) / sqrt(Hz)` (Diamond D4).
+    #[must_use]
+    pub fn linear_vib_asd_at(&self, freq_hz: f64) -> f64 {
+        self.seismic.linear_asd(freq_hz, self.linear_vib_asd)
+    }
+
+    /// Frequency-dependent angular acceleration ASD at `freq_hz`, `(rad/s²) / sqrt(Hz)` (Diamond D4).
+    #[must_use]
+    pub fn angular_accel_asd_at(&self, freq_hz: f64) -> f64 {
+        self.seismic.angular_asd(freq_hz, self.angular_accel_asd)
     }
 }

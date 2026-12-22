@@ -15,6 +15,7 @@ use grad_core::fem::{mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_
 use grad_core::gravity::point_mass;
 use grad_core::magnetics::{MagneticShieldSpec, analyze_crossed_bar_magnetics};
 use grad_core::materials::FUSED_SILICA;
+use grad_core::seismic::{nhnm_asd, nlnm_asd};
 use grad_core::tolerance::Rng;
 use grad_core::twin::{DigitalTwinConfig, run_closed_loop_twin};
 use grad_core::variant::{GradiometerVariant, export_solid_stl};
@@ -92,6 +93,22 @@ fn main() {
     }
 
     // 3. Head-to-head scorecard across all architectures and deployment environments
+    println!("\n=== Diamond D4: USGS Peterson (1993) Seismic Ground Acceleration ASD ===");
+    println!(
+        "  0.03 Hz trough: NLNM={:.2e} | NHNM={:.2e} m/s²/√Hz  ||  0.15 Hz microseism: NLNM={:.2e} | NHNM={:.2e}",
+        nlnm_asd(0.03),
+        nhnm_asd(0.03),
+        nlnm_asd(0.15),
+        nhnm_asd(0.15)
+    );
+    println!(
+        "  0.30 Hz sensor: NLNM={:.2e} | NHNM={:.2e} m/s²/√Hz  ||  1.00 Hz RAG carrier: NLNM={:.2e} | NHNM={:.2e}",
+        nlnm_asd(0.30),
+        nhnm_asd(0.30),
+        nlnm_asd(1.00),
+        nhnm_asd(1.00)
+    );
+
     let portfolio = standard_portfolio();
     let envs = [
         Environment::PORTABLE_QUIET,

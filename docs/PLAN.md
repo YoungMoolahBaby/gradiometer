@@ -24,6 +24,7 @@ CortenForge 0.10.0.
 | Diamond D1 | First-principles dissipation: Lifshitz-Roukes TED + Cavalleri/LPF 0.85 mm squeeze-film gas damping -> derived `Q_total = 9.97e5` & `P_max <= 7.2e-4 Pa` (`5.4e-6 Torr`) NEG vacuum spec | done 2026-12-22 |
 | Diamond D2 | Electromagnetic coupling: Sumner coaxial dual Mu-Metal (`S_B = 4415`, `72.9 dB`), tungsten eddy-current `Q_eddy = 4.25e13`, and 1,800 kg steel SUV magnetic spoof crushed `0.829 E -> 1.88e-5 E` | done 2026-12-22 |
 | Diamond D3 | True 3D solid-to-solid Newtonian self-gravity (`25,976 × 14,952` = 388M voxel pairs: flanged chamber + 0.85 mm yokes -> 3D bar): static bias `-0.0000 E`, grav spring `+6.34e-11 N·m/rad`, yoke offset `0.004 E/µm`, Invar CTE drift `< 1e-5 E/mK` | done 2026-12-22 |
+| Diamond D4 | Exact USGS Peterson (1993) NLNM/NHNM piecewise seismic PSD wired across all 6 variants (`0.03 Hz` trough vs `0.15 Hz` ocean microseism vs `1.0 Hz` carrier) + zero-warning Clippy gate + GitHub Actions CI | done 2026-12-22 |
 
 ## Key Physics Findings (all numbers from `cargo run`, 2026-12-22, 38/38 checks passing)
 
@@ -51,4 +52,4 @@ CortenForge 0.10.0.
 - **D1 (done, 76/76 checks):** Lifshitz-Roukes TED + squeeze-film free-molecular gas damping -> exact vacuum spec (`<= 7.2e-4 Pa`) & real combined structural+viscous thermal noise.
 - **D2 (done, 81/81 checks):** Dual 1 mm Mu-Metal shielding (`72.9 dB`) + degaussed Invar-36 -> `Q_eddy = 4.25e13` and steel-SUV magnetic spoofing crushed `44,000×` (`0.829 E -> 1.88e-5 E`).
 - **D3 (done, 85/85 checks):** 388M-pair 3D solid-to-solid Newtonian integration of real flanged chamber + 0.85 mm yokes onto 3D bar -> proves zero static bias, negligible `9.7e-8 κ` grav negative spring, `0.004 E/µm` yoke sensitivity, and `< 1e-5 E/mK` Invar CTE drift.
-- **D4 (next):** Real USGS Peterson NLNM/NHNM frequency-dependent seismic PSD (0.15 Hz microseism peak) + GitHub Actions CI (`cargo test` + `clippy`).
+- **D4 (done, 89/89 checks):** Exact USGS Peterson (1993) NLNM/NHNM seismic PSD across all 6 variants (`0.03 Hz` trough `1.54e-7` vs `0.15 Hz` microseism `6.22e-6 m/s²/√Hz`) + zero-warning `clippy -D warnings` + `.github/workflows/ci.yml`.

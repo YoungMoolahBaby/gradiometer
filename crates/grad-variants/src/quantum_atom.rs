@@ -166,9 +166,9 @@ impl GradiometerVariant for ColdAtomQuantum {
         // Technical fluorescence / laser-readout phase noise
         let readout_e = ((self.tech_phase_noise_rad / scale) / EOTVOS) / n_shots.sqrt();
 
-        // Vibration leakage through finite shared-mirror CMRR
+        // Vibration leakage through finite shared-mirror CMRR (Diamond D4 USGS seismic PSD)
         let linear_vib_e = boxcar_rms(
-            |_| env.linear_vib_asd / (self.vib_cmrr * self.baseline_m * EOTVOS),
+            |f| env.linear_vib_asd_at(f) / (self.vib_cmrr * self.baseline_m * EOTVOS),
             dwell_s,
             None,
         );

@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Physics Checks, Clippy & CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run all workspace physics checks
+        run: cargo test --workspace
+      - name: Zero-warning clippy gate
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run full CLI verification suite
+        run: cargo run

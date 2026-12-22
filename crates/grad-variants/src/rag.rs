@@ -241,12 +241,12 @@ impl GradiometerVariant for RotatingAccelerometer {
 
         let (lin_tol, ang_tol, rms_misalign) = self.run_tolerance_mc(mc_samples);
         let linear_vib_e = boxcar_rms(
-            |_| env.linear_vib_asd * lin_tol.p95_mismatch / (b * EOTVOS),
+            |f| env.linear_vib_asd_at(f) * lin_tol.p95_mismatch / (b * EOTVOS),
             dwell_s,
             Some(f_mod),
         );
         let angular_vib_e = boxcar_rms(
-            |_| env.angular_accel_asd * ang_tol.p95_mismatch / EOTVOS,
+            |f| env.angular_accel_asd_at(f) * ang_tol.p95_mismatch / EOTVOS,
             dwell_s,
             Some(f_mod),
         );

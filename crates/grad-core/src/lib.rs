@@ -13,6 +13,7 @@ pub mod gravity;
 pub mod magnetics;
 pub mod materials;
 pub mod noise;
+pub mod seismic;
 pub mod self_gravity;
 pub mod servo;
 pub mod tolerance;
