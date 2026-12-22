@@ -23,6 +23,7 @@ use grad_mission::inversion::{TensorStation, invert_tunnel};
 use grad_mission::optimizer::{DesignConstraints, optimize_crossed_bar};
 use grad_mission::scene::SecurityScene;
 use grad_variants::crossed_bar::CrossedBarTorsion;
+use grad_variants::fabrication::{build_fabrication_package, export_fabrication_package};
 use grad_variants::standard_portfolio;
 use nalgebra::Point3;
 
@@ -30,6 +31,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let json_path = flag_value(&args, "--json").map(PathBuf::from);
     let stl_dir = flag_value(&args, "--stl").map(PathBuf::from);
+    let fab_dir = flag_value(&args, "--fab").map(PathBuf::from);
 
     // 1. Physics verification gate (core + variants + mission)
     let mut all_checks = Vec::new();
@@ -418,6 +420,57 @@ fn main() {
         twin_rep.peak_ctrl_v,
         twin_rep.stable
     );
+
+    // 7. Layer 3A: Parametric Fabrication BOM, Watertight Mesh Validation & Clearance Check
+    println!("\n=== Layer 3A: Parametric CortenForge Fabrication BOM & Mesh Validation ===");
+    let (fab_rep, _) = build_fabrication_package(&opt.optimized_design);
+    println!(
+        "  {:<20} {:>3} {:>8} {:>9} {:>21} {:>8} {:>9}",
+        "part_id", "qty", "unit kg", "tot kg", "bbox (mm)", "tris", "mesh"
+    );
+    for p in &fab_rep.parts {
+        let status = if p.is_watertight && p.is_manifold {
+            "OK(wt/mf)"
+        } else {
+            "DEFECT"
+        };
+        println!(
+            "  {:<20} {:>3} {:>8.3} {:>9.3} {:>6.1}x{:>5.1}x{:>5.1} {:>8} {:>9}",
+            p.part_id,
+            p.qty,
+            p.unit_mass_kg,
+            p.total_mass_kg,
+            p.bbox_mm[0],
+            p.bbox_mm[1],
+            p.bbox_mm[2],
+            p.triangles,
+            status
+        );
+    }
+    println!(
+        "  Total BOM mass = {:.2} kg | all_meshes_valid = {} | clearances: elec_gap = {:.3} mm (spec {:.2}), wall = {:.1} mm, endcap = {:.1} mm (all_clear = {})",
+        fab_rep.total_bom_mass_kg,
+        fab_rep.all_meshes_valid,
+        fab_rep.clearances.measured_electrode_gap_mm,
+        fab_rep.clearances.nominal_electrode_gap_mm,
+        fab_rep.clearances.bob_to_chamber_wall_mm,
+        fab_rep.clearances.bar_to_endcap_mm,
+        fab_rep.clearances.all_clear
+    );
+
+    if let Some(dir) = fab_dir {
+        match export_fabrication_package(&opt.optimized_design, &dir) {
+            Ok(rep) => println!(
+                "\nExported Layer 3A fabrication package ({} BOM parts STL+3MF + cutaway + bom.json) to {}",
+                rep.parts.len(),
+                dir.display()
+            ),
+            Err(e) => {
+                eprintln!("Fabrication export failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     if let Some(path) = json_path {
         let payload = serde_json::json!({

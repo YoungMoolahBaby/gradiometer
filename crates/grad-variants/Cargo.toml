@@ -10,4 +10,5 @@ publish = false
 cortenforge.workspace = true
 nalgebra.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 grad-core.workspace = true

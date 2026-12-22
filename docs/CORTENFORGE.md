@@ -34,3 +34,10 @@ Notes from using the published `cortenforge` 0.10.0 crates. Paths are under
   RK4 integrator) matches the 6-DOF analytical torsion frequency (`0.3000 Hz`) to `1.2e-4`, and
   cleanly drives 4-DOF closed-loop `data.qfrc_applied` nonlinear electrostatic rebalance at 200 Hz
   (7,000 RK4 steps in <0.15 s).
+- **gotcha** (2026-12-22): `cortenforge::mesh::repair::RepairParams::default()` sets
+  `degenerate_aspect_ratio = 1000.0`, which deletes valid high-aspect-ratio marching-cubes sliver
+  triangles from `Solid::mesh(...)` and punches boundary holes into an otherwise watertight CAD
+  mesh. Always use `RepairParams::for_cad()` (`degenerate_aspect_ratio = f64::INFINITY`) for
+  SDF-meshed solids; all 4 BOM parts then pass `validate_mesh` 100% watertight & manifold.
+- **works** (2026-12-22): `cortenforge::mesh::io::save_3mf` exports mm-unit 3MF archives natively
+  alongside `save_stl` (`binary = true`).

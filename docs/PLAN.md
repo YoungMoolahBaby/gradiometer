@@ -18,6 +18,7 @@ CortenForge 0.10.0.
 | Layer 2B | First-principles electrostatic force-rebalance, 1 kHz AC-carrier trim (kills patch-potential back-action), derived CMRR, PID+notch stability | done 2026-12-22 |
 | Layer 2C | Clutter-robust VarPro multi-target 3D inversion (tunnel + vehicle + 200 E wall bg), analytical Fisher/CRLB (verified vs 120-trial MC), GLRT threat classifier | done 2026-12-22 |
 | Layer 3B | 4-DOF closed-loop `cortenforge::sim::mujoco` digital twin (200 Hz Tustin PID+notch, live nonlinear parallel-plate ES trim, 1000 E shake + 1.88 Hz parasitic excitation) | done 2026-12-22 |
+| Layer 3A | Full parametric CortenForge CAD fabrication package (4 watertight/manifold BOM parts, 10.86 kg total flanged head, exact 0.850 mm SDF electrode gap, binary STL + 3MF + `bom.json`) | done 2026-12-22 |
 
 ## Key Physics Findings (all numbers from `cargo run`, 2026-12-22, 38/38 checks passing)
 
@@ -40,6 +41,12 @@ CortenForge 0.10.0.
    A 2 m diameter horizontal tunnel in 2500 kg/m³ rock gives **116.5 E @ 3 m**, **41.9 E @ 5 m**,
    **10.48 E @ 10 m** (exact infinite-cylinder model).
 
-## Next Engineering Deep Dive (Layer 3A — Fabrication Package)
+## Complete Stack Status
 
-- **Layer 3A — Parametric CortenForge Assembly & Fabrication Package:** Full printable/wire-EDM/laser-silica CAD assembly (3-axis Invar-36 vacuum chamber, monolithic taut-band silica flexure blank, tungsten bobs, gold guard-ring electrode mounts) with `cortenforge::mesh` printability/wall-thickness/volume validation, BOM, and STL/3MF exports.
+All planned physics, simulation, control, inversion, and fabrication layers (Step 1, Gates 1–4,
+Layers 2A, 2B, 2C, 3A, 3B) are complete and verified (**67/67 checks passing**). Optional future
+extensions:
+- **Multi-pass 3D security survey planner** (optimal station spacing & dwell time allocation for a
+  target corridor / building footprint).
+- **Cryogenic / quantum cold-atom comparison variant** plugged into `grad-core::GradiometerVariant`
+  to benchmark room-temp mechanical vs superconducting/quantum classes on the exact same scorecard.

@@ -6,6 +6,7 @@
 
 pub mod checks;
 pub mod crossed_bar;
+pub mod fabrication;
 pub mod gas;
 pub mod linear;
 pub mod rag;

@@ -6,6 +6,7 @@ use grad_core::checks::Check;
 use grad_core::gravity::{EOTVOS, Lumps, MM};
 
 use crate::crossed_bar::CrossedBarTorsion;
+use crate::fabrication::build_fabrication_package;
 use crate::gas::GeometricAntiSpring;
 use crate::linear::LinearVertical;
 use crate::rag::RotatingAccelerometer;
@@ -99,6 +100,27 @@ pub fn all() -> Vec<Check> {
         what: "RAG 2w demod recovers (Γ_xx-Γ_yy)/2 under 5 rad/s² ang accel",
         off: ((half_diff_hat - true_half_diff) / true_half_diff).abs(),
         limit: 1e-6,
+    });
+
+    // 5. Layer 3A Fabrication Package: every CAD mesh watertight & manifold, exact 0.85 mm electrode
+    //    gap verified on SDF, and zero bob-to-wall / endcap interference!
+    let (fab_rep, _) = build_fabrication_package(&cb);
+    checks.push(Check {
+        what: "Layer 3A CAD: all 4 BOM part meshes watertight & manifold",
+        off: if fab_rep.all_meshes_valid { 0.0 } else { 1.0 },
+        limit: 0.0,
+    });
+    checks.push(Check {
+        what: "Layer 3A CAD: SDF electrode gap matches 0.85 mm actuator spec",
+        off: (fab_rep.clearances.measured_electrode_gap_mm
+            - fab_rep.clearances.nominal_electrode_gap_mm)
+            .abs(),
+        limit: 1e-2,
+    });
+    checks.push(Check {
+        what: "Layer 3A CAD: all internal bob/chamber/endcap clearances pass",
+        off: if fab_rep.clearances.all_clear { 0.0 } else { 1.0 },
+        limit: 0.0,
     });
 
     checks

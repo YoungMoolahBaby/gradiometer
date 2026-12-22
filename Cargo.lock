@@ -1074,6 +1074,7 @@ dependencies = [
  "grad-core",
  "nalgebra 0.34.2",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

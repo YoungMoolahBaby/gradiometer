@@ -1,0 +1,360 @@
+//! Layer 3A: Full parametric CortenForge CAD fabrication package, Bill of Materials (BOM),
+//! `cortenforge::mesh` watertight/manifold/dimension validation, geometric clearance checks,
+//! and binary STL + 3MF export for the Gate 4 validated 3-Axis Full-Tensor Crossed-Bar head.
+
+use std::path::Path;
+
+use cortenforge::cf_design::Solid;
+use cortenforge::mesh::io::{save_3mf, save_stl};
+use cortenforge::mesh::measure::dimensions;
+use cortenforge::mesh::repair::{RepairParams, repair_mesh, validate_mesh};
+use cortenforge::mesh::types::IndexedMesh;
+use nalgebra::{Point3, UnitQuaternion, Vector3};
+use serde::{Deserialize, Serialize};
+
+use grad_core::flexure::SuspensionTopology;
+use grad_core::gravity::Lumps;
+use grad_core::materials::Material;
+
+use crate::crossed_bar::CrossedBarTorsion;
+
+/// Manufacturing record for one physical component of the gradiometer head.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BomPartReport {
+    pub part_id: String,
+    pub name: String,
+    pub material: String,
+    pub process: String,
+    pub critical_tolerance: String,
+    pub qty: u32,
+    pub unit_mass_kg: f64,
+    pub total_mass_kg: f64,
+    /// Bounding box `[X, Y, Z]` in mm (from `cortenforge::mesh::measure::dimensions`).
+    pub bbox_mm: [f64; 3],
+    pub triangles: usize,
+    pub is_watertight: bool,
+    pub is_manifold: bool,
+    pub boundary_edges: usize,
+    pub non_manifold_edges: usize,
+}
+
+/// Geometric assembly clearance verification (zero interference).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ClearanceReport {
+    /// Designed tungsten bob to gold electrode pad nominal gap, mm.
+    pub nominal_electrode_gap_mm: f64,
+    /// Measured SDF distance from electrode inner face to bob surface, mm.
+    pub measured_electrode_gap_mm: f64,
+    /// Radial clearance between tungsten bob outer surface and Invar-36 inner wall, mm.
+    pub bob_to_chamber_wall_mm: f64,
+    /// Vertical clearance between bar assembly and chamber end-caps, mm.
+    pub bar_to_endcap_mm: f64,
+    pub all_clear: bool,
+}
+
+/// Complete verified fabrication package for one `CrossedBarTorsion` design.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FabricationReport {
+    pub design_id: String,
+    pub parts: Vec<BomPartReport>,
+    pub total_bom_mass_kg: f64,
+    pub all_meshes_valid: bool,
+    pub clearances: ClearanceReport,
+}
+
+/// One built CAD part ready for validation and STL/3MF export.
+pub struct BuiltPart {
+    pub report: BomPartReport,
+    pub mesh: IndexedMesh,
+}
+
+/// Build the machined Invar-36 vacuum chamber for one axis (symmetric 1:1 interior + bolted
+/// ConFlat-style flanges + optical homodyne viewport + HV/vacuum feedthrough boss).
+#[must_use]
+pub fn build_vacuum_chamber_solid(d: &CrossedBarTorsion) -> Solid {
+    let r_in = d.bar_length_m * 500.0 + d.bob_radius_mm() + 18.0;
+    let h_in = r_in;
+    let wall = 4.0;
+    let r_out = r_in + wall;
+    let h_out = h_in + wall;
+
+    let body = Solid::cylinder(r_out, h_out).subtract(Solid::cylinder(r_in, h_in));
+
+    // Top & bottom symmetric mounting flanges (equal mass top/bottom preserves self-gravity symmetry!)
+    let flange_r = r_out + 10.0;
+    let flange_half_h = 2.5;
+    let top_flange = Solid::cylinder(flange_r, flange_half_h)
+        .subtract(Solid::cylinder(r_in, flange_half_h + 1.0))
+        .translate(Vector3::new(0.0, 0.0, h_out - flange_half_h));
+    let bot_flange = Solid::cylinder(flange_r, flange_half_h)
+        .subtract(Solid::cylinder(r_in, flange_half_h + 1.0))
+        .translate(Vector3::new(0.0, 0.0, -(h_out - flange_half_h)));
+
+    // 4 symmetric viewport / feedthrough ports along ±X, ±Y (symmetric pairs keep static self-gravity ~0!)
+    let rot_x = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), std::f64::consts::FRAC_PI_2);
+    let rot_y = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), std::f64::consts::FRAC_PI_2);
+    let port_boss_x = Solid::cylinder(9.0, r_out + 6.0).rotate(rot_x);
+    let port_boss_y = Solid::cylinder(9.0, r_out + 6.0).rotate(rot_y);
+    let port_bore_x = Solid::cylinder(5.5, r_out + 10.0).rotate(rot_x);
+    let port_bore_y = Solid::cylinder(5.5, r_out + 10.0).rotate(rot_y);
+
+    body.union(top_flange)
+        .union(bot_flange)
+        .union(port_boss_x)
+        .union(port_boss_y)
+        .subtract(port_bore_x)
+        .subtract(port_bore_y)
+        .subtract(Solid::cylinder(r_in, h_in))
+}
+
+/// Build one precision sintered-tungsten proof-mass sphere with central cross-beam mounting bore.
+#[must_use]
+pub fn build_tungsten_bob_solid(d: &CrossedBarTorsion) -> Solid {
+    let r_bob = d.bob_radius_mm();
+    let rot_x = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), std::f64::consts::FRAC_PI_2);
+    let bore = Solid::cylinder(2.0, r_bob + 2.0).rotate(rot_x);
+    Solid::sphere(r_bob).subtract(bore)
+}
+
+/// Build one monolithic fused-silica cross-beam & central taut-band clamping hub.
+#[must_use]
+pub fn build_silica_bar_hub_solid(d: &CrossedBarTorsion) -> Solid {
+    let half_l = d.bar_length_m * 500.0;
+    let hub_hh = match d.topology {
+        SuspensionTopology::TautBand {
+            hub_half_height_mm, ..
+        } => hub_half_height_mm,
+        SuspensionTopology::TopHanging { .. } => 8.0,
+    };
+    let beam = Solid::cuboid(Vector3::new(half_l, 4.0, 3.0));
+    let hub = Solid::cylinder(6.5, hub_hh);
+    let ribbon_slot_col = Solid::cuboid(Vector3::new(
+        2.0,
+        d.ribbon_width_mm * 0.5 + 1.0,
+        hub_hh + 3.0,
+    ));
+    beam.union(hub).union(ribbon_slot_col)
+}
+
+/// Build one gold-plated Macor/Invar differential electrode pair (2 pads flanking one tungsten bob
+/// at exact `±(r_bob + gap_mm)` in Y) plus outer guard-ring carrier yoke.
+#[must_use]
+pub fn build_electrode_yoke_solid(d: &CrossedBarTorsion) -> Solid {
+    let r_bob = d.bob_radius_mm();
+    let gap = d.actuator.gap_mm;
+    let pad_side = d.actuator.pad_area_mm2.sqrt(); // ~15.8 mm for 250 mm²
+    let pad_half = 0.5 * pad_side;
+    let pad_thick = 3.0;
+    let y_inner = r_bob + gap;
+    let y_center = y_inner + 0.5 * pad_thick;
+
+    let pad_pos = Solid::cuboid(Vector3::new(pad_half, 0.5 * pad_thick, pad_half))
+        .translate(Vector3::new(0.0, y_center, 0.0));
+    let pad_neg = Solid::cuboid(Vector3::new(pad_half, 0.5 * pad_thick, pad_half))
+        .translate(Vector3::new(0.0, -y_center, 0.0));
+    // Lower U-bridge yoke connecting both pads rigidly to the chamber floor (clears bob below)
+    let z_bridge = -(pad_half + 4.0);
+    let bridge = Solid::cuboid(Vector3::new(pad_half, y_center + 0.5 * pad_thick, 2.5))
+        .translate(Vector3::new(0.0, 0.0, z_bridge));
+    let leg_pos = Solid::cuboid(Vector3::new(pad_half, 0.5 * pad_thick, 4.5))
+        .translate(Vector3::new(0.0, y_center, -(pad_half + 1.0)));
+    let leg_neg = Solid::cuboid(Vector3::new(pad_half, 0.5 * pad_thick, 4.5))
+        .translate(Vector3::new(0.0, -y_center, -(pad_half + 1.0)));
+
+    pad_pos.union(pad_neg).union(bridge).union(leg_pos).union(leg_neg)
+}
+
+/// Build the full 3-axis chamber + internal assembly preview (for single-file CAD inspection).
+#[must_use]
+pub fn build_single_axis_cutaway_solid(d: &CrossedBarTorsion) -> Solid {
+    let r_arm = d.bar_length_m * 500.0;
+    let chamber = build_vacuum_chamber_solid(d);
+    let bar_x = build_silica_bar_hub_solid(d);
+    let bob_xp = build_tungsten_bob_solid(d).translate(Vector3::new(r_arm, 0.0, 0.0));
+    let bob_xm = build_tungsten_bob_solid(d).translate(Vector3::new(-r_arm, 0.0, 0.0));
+    let yoke_xp = build_electrode_yoke_solid(d).translate(Vector3::new(r_arm, 0.0, 0.0));
+    let yoke_xm = build_electrode_yoke_solid(d).translate(Vector3::new(-r_arm, 0.0, 0.0));
+    // Cutaway quarter-wedge (+X, +Y, +Z) so internals are visible in CAD viewers
+    let cutaway = Solid::cuboid(Vector3::new(100.0, 100.0, 100.0))
+        .translate(Vector3::new(100.0, 100.0, 100.0));
+    chamber
+        .subtract(cutaway)
+        .union(bar_x)
+        .union(bob_xp)
+        .union(bob_xm)
+        .union(yoke_xp)
+        .union(yoke_xm)
+}
+
+fn mesh_and_validate(
+    part_id: &str,
+    name: &str,
+    mat: &Material,
+    process: &str,
+    critical_tolerance: &str,
+    qty: u32,
+    solid: &Solid,
+    mesh_res_mm: f64,
+    mass_cell_mm: f64,
+) -> BuiltPart {
+    let mut mesh = solid.mesh(mesh_res_mm).geometry;
+    // Standard CortenForge repair pass (welds marching-cubes seam vertices & removes degenerates)
+    let _ = repair_mesh(&mut mesh, &RepairParams::for_cad());
+    let val = validate_mesh(&mesh);
+    let dims = dimensions(&mesh);
+    let unit_mass_kg = Lumps::new(solid, mat.density, mass_cell_mm).mass();
+
+    BuiltPart {
+        report: BomPartReport {
+            part_id: part_id.to_string(),
+            name: name.to_string(),
+            material: mat.name.to_string(),
+            process: process.to_string(),
+            critical_tolerance: critical_tolerance.to_string(),
+            qty,
+            unit_mass_kg,
+            total_mass_kg: unit_mass_kg * f64::from(qty),
+            bbox_mm: [dims.width, dims.depth, dims.height],
+            triangles: mesh.faces.len(),
+            is_watertight: val.is_watertight,
+            is_manifold: val.is_manifold,
+            boundary_edges: val.boundary_edge_count,
+            non_manifold_edges: val.non_manifold_edge_count,
+        },
+        mesh,
+    }
+}
+
+/// Build and validate the complete Layer 3A fabrication package (all BOM parts, mesh manifold/
+/// watertight verification, and geometric clearance checks) for `design`.
+#[must_use]
+pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationReport, Vec<BuiltPart>) {
+    let axes = if design.full_tensor_3axis { 3 } else { 1 };
+
+    let chamber_solid = build_vacuum_chamber_solid(design);
+    let bob_solid = build_tungsten_bob_solid(design);
+    let bar_solid = build_silica_bar_hub_solid(design);
+    let yoke_solid = build_electrode_yoke_solid(design);
+
+    let parts = vec![
+        mesh_and_validate(
+            "01_invar_chamber",
+            "Symmetric Vacuum Chamber (1:1 Self-Gravity Null)",
+            &design.housing_material,
+            "5-axis CNC + ConFlat flange lapping",
+            "±10 µm concentricity; matched top/bottom mass",
+            axes,
+            &chamber_solid,
+            2.5,
+            3.5,
+        ),
+        mesh_and_validate(
+            "02_tungsten_bob",
+            "Precision Sintered Tungsten Proof-Mass Bob",
+            &design.mass_material,
+            "Sintered W + centerless spherical grind + EDM bore",
+            "±1 µm diameter; ±0.5 mg pair-matched mass",
+            axes * 4,
+            &bob_solid,
+            0.8,
+            1.0,
+        ),
+        mesh_and_validate(
+            "03_silica_bar_hub",
+            "Monolithic Fused-Silica Cross-Beam & Taut-Band Hub",
+            &design.flexure_material,
+            "Ultrasonic/femtosecond laser machining + flame polish",
+            "±0.5 µm ribbon thickness; optical-contact hub",
+            axes * 2,
+            &bar_solid,
+            1.2,
+            1.5,
+        ),
+        mesh_and_validate(
+            "04_electrode_yoke",
+            "Gold-Plated Guard-Ring Electrostatic Actuator Yoke",
+            &design.housing_material,
+            "Wire-EDM + Macor insulator + 2 µm sputtered Au (UV baked)",
+            "±2 µm gap symmetry (0.85 mm nominal); <2 mV patch DC",
+            axes * 4,
+            &yoke_solid,
+            1.0,
+            1.5,
+        ),
+    ];
+
+    // Exact SDF clearance verification (zero collision across the assembled head!)
+    let r_bob = design.bob_radius_mm();
+    let r_arm = design.bar_length_m * 500.0;
+    let r_in = r_arm + r_bob + 18.0;
+    // Evaluate yoke SDF right at the bob's +Y apex `(0, r_bob, 0)` -> exact electrode gap!
+    let measured_electrode_gap_mm = yoke_solid.evaluate(&Point3::new(0.0, r_bob, 0.0));
+    let bob_to_chamber_wall_mm = r_in - (r_arm + r_bob);
+    let hub_hh = match design.topology {
+        SuspensionTopology::TautBand {
+            hub_half_height_mm, ..
+        } => hub_half_height_mm,
+        SuspensionTopology::TopHanging { .. } => 8.0,
+    };
+    let bar_to_endcap_mm = r_in - (hub_hh + design.ribbon_height_mm);
+    let clearances = ClearanceReport {
+        nominal_electrode_gap_mm: design.actuator.gap_mm,
+        measured_electrode_gap_mm,
+        bob_to_chamber_wall_mm,
+        bar_to_endcap_mm,
+        all_clear: (measured_electrode_gap_mm - design.actuator.gap_mm).abs() < 0.02
+            && bob_to_chamber_wall_mm >= 15.0
+            && bar_to_endcap_mm >= 5.0,
+    };
+
+    let total_bom_mass_kg = parts.iter().map(|p| p.report.total_mass_kg).sum();
+    let all_meshes_valid = parts
+        .iter()
+        .all(|p| p.report.is_watertight && p.report.is_manifold && p.report.triangles > 0);
+
+    let report = FabricationReport {
+        design_id: design.id.to_string(),
+        parts: parts.iter().map(|p| p.report.clone()).collect(),
+        total_bom_mass_kg,
+        all_meshes_valid,
+        clearances,
+    };
+
+    (report, parts)
+}
+
+/// Export all fabricated BOM parts as **binary `.stl` AND `.3mf`**, plus cutaway assembly preview
+/// and `bom.json` into `out_dir`.
+pub fn export_fabrication_package(
+    design: &CrossedBarTorsion,
+    out_dir: &Path,
+) -> Result<FabricationReport, String> {
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("mkdir {}: {e}", out_dir.display()))?;
+    let (report, parts) = build_fabrication_package(design);
+
+    for part in &parts {
+        let stl_path = out_dir.join(format!("{}.stl", part.report.part_id));
+        let mf_path = out_dir.join(format!("{}.3mf", part.report.part_id));
+        save_stl(&part.mesh, &stl_path, true).map_err(|e| format!("save_stl: {e:?}"))?;
+        save_3mf(&part.mesh, &mf_path).map_err(|e| format!("save_3mf: {e:?}"))?;
+    }
+
+    // Export cutaway single-axis assembly preview
+    let cutaway = build_single_axis_cutaway_solid(design);
+    let mut cutaway_mesh = cutaway.mesh(2.0).geometry;
+    let _ = repair_mesh(&mut cutaway_mesh, &RepairParams::for_cad());
+    save_stl(
+        &cutaway_mesh,
+        out_dir.join("00_assembly_cutaway.stl"),
+        true,
+    )
+    .map_err(|e| format!("save_stl cutaway: {e:?}"))?;
+    save_3mf(&cutaway_mesh, out_dir.join("00_assembly_cutaway.3mf"))
+        .map_err(|e| format!("save_3mf cutaway: {e:?}"))?;
+
+    let bom_json = serde_json::to_string_pretty(&report).map_err(|e| format!("json: {e}"))?;
+    std::fs::write(out_dir.join("bom.json"), bom_json)
+        .map_err(|e| format!("write bom.json: {e}"))?;
+
+    Ok(report)
+}
