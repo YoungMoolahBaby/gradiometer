@@ -6,6 +6,8 @@
 pub mod checks;
 pub mod environment;
 pub mod exact;
+pub mod fem;
+pub mod flexure;
 pub mod gravity;
 pub mod materials;
 pub mod noise;

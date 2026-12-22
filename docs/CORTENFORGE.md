@@ -21,3 +21,14 @@ Notes from using the published `cortenforge` 0.10.0 crates. Paths are under
 - **API** (2026-12-22): facade module paths in `cortenforge` 0.10.0 are `cortenforge::cf_design`
   and `cortenforge::mesh::io` (not `cortenforge::cf_mesh`). `save_stl` takes 3 args:
   `(mesh: &IndexedMesh, path: P, binary: bool)`.
+- **works** (2026-12-22): `cortenforge::sim::soft` (`CpuTet10NHSolver<Tet10Mesh>` with
+  `SolverConfig::density = 0.0` for exact static equilibrium) solves 3D Neo-Hookean bending to
+  1.88% of Timoshenko-plate theory and clamped-end torsion to 0.57% of Vlasov restrained-warping
+  theory (capturing +6.9% 3D warping stiffening over free-warping Roark) on a 480-element Tet10
+  fused-silica coupon.
+- **gotcha** (2026-12-22): `SolverConfig::tol` in `sim::soft` is an *absolute* force residual norm
+  in Newtons. For stiff GPa materials (`E = 72.7 GPa`), f64 roundoff on `f_int(x)` sits around
+  `1e-9 N`; setting `tol = 1e-10` triggers an Armijo stall at machine precision. Scaling
+  `cfg.tol = (applied_force * 1e-6).max(1e-6)` converges cleanly.
+- **works** (2026-12-22): `cortenforge::sim::mujoco` (`sim::bridge::load_xml` + `step_checked`,
+  RK4 integrator) matches the 6-DOF analytical torsion frequency (`0.3000 Hz`) to `1.2e-4`.

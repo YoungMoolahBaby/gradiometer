@@ -279,6 +279,9 @@ impl GradiometerVariant for GeometricAntiSpring {
             warnings.push(format!("vertical 1g dE/dT drift ({spring_1g_drift_e:.1} E)"));
         }
 
+        // Radial 3-blade GAS transverse stiffness is ~bare_f_el_hz * (w / t), well above f0
+        let trans_hz = self.bare_f_el_hz * (self.blade_width_mm / t_mm).min(10.0);
+
         Scorecard {
             variant_id: self.id.to_string(),
             variant_name: self.name.to_string(),
@@ -296,6 +299,8 @@ impl GradiometerVariant for GeometricAntiSpring {
             linear_cmrr_p95: lin_tol.cmrr_p95,
             angular_cmrr_p95: ang_tol.cmrr_p95,
             self_gravity_e: sg.static_gradient_e,
+            min_parasitic_hz: Some(trans_hz),
+            mode_separation_ratio: Some(trans_hz / f0),
             noise,
             warnings,
         }

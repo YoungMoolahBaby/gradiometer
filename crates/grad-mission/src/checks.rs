@@ -3,11 +3,14 @@
 use nalgebra::Point3;
 
 use grad_core::checks::Check;
+use grad_core::environment::Environment;
 use grad_core::materials::HOST_ROCK_DENSITY;
 use grad_core::tolerance::Rng;
+use grad_variants::crossed_bar::CrossedBarTorsion;
 
 use crate::detection::{detection_probability, erfc_approx};
 use crate::inversion::{TensorStation, invert_compact, invert_tunnel};
+use crate::optimizer::{DesignConstraints, optimize_crossed_bar};
 use crate::scene::SecurityScene;
 
 /// Run all mission-level verification checks.
@@ -116,6 +119,28 @@ pub fn all() -> Vec<Check> {
         what: "3D tensor inversion recovers compact void (x, y, depth, mass)",
         off: pos_err.max(mass_rel),
         limit: 1e-3,
+    });
+
+    // 6. Gate 4 optimizer must strictly satisfy every hard portable & 6-DOF modal constraint!
+    let c = DesignConstraints::PORTABLE_HIGH_TIER;
+    let opt = optimize_crossed_bar(
+        &CrossedBarTorsion::portable_fused_silica(),
+        &Environment::PORTABLE_QUIET,
+        60.0,
+        &c,
+    );
+    let o = &opt.optimized_scorecard;
+    let m6 = opt.optimized_design.modal_6dof();
+    let total_mass = o.active_mass_kg + o.housing_mass_kg;
+    let violation = (c.min_f0_hz - m6.f_torsion_hz)
+        .max(c.min_mode_separation - m6.mode_separation_ratio)
+        .max(c.min_safety_factor - m6.axial_safety_factor)
+        .max(total_mass - c.max_total_head_mass_kg)
+        .max(0.0);
+    checks.push(Check {
+        what: "Gate 4 optimizer strictly satisfies mass/f0/SF/5x-mode bounds",
+        off: violation,
+        limit: 0.0,
     });
 
     checks

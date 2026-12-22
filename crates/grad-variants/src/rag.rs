@@ -310,6 +310,8 @@ impl GradiometerVariant for RotatingAccelerometer {
             linear_cmrr_p95: lin_tol.cmrr_p95,
             angular_cmrr_p95: ang_tol.cmrr_p95,
             self_gravity_e: sg.static_gradient_e,
+            min_parasitic_hz: None,
+            mode_separation_ratio: None,
             noise,
             warnings,
         }

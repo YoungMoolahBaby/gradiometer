@@ -14,6 +14,7 @@ use nalgebra::{Point3, Vector3};
 use serde::{Deserialize, Serialize};
 
 use grad_core::environment::Environment;
+use grad_core::flexure::{RibbonSpec, SixDofModalReport, SuspensionTopology, analyze_ribbon_6dof};
 use grad_core::gravity::{EOTVOS, G0, MM};
 use grad_core::materials::{FUSED_SILICA, INVAR_36, Material, TUNGSTEN};
 use grad_core::noise::{DampingModel, ReadoutModel, boxcar_rms, torsional_thermal_torque_asd};
@@ -36,6 +37,8 @@ pub struct CrossedBarTorsion {
     pub ribbon_width_mm: f64,
     /// Monolithic flexure ribbon thickness, mm.
     pub ribbon_thickness_mm: f64,
+    /// Suspension topology (dual-sided preloaded taut-band enables true 3-axis Full Tensor).
+    pub topology: SuspensionTopology,
     /// True = 3 orthogonal crossed-bar pairs for full 5-component tensor; false = 1 horizontal pair.
     pub full_tensor_3axis: bool,
     /// Residual platform tilt from true vertical (after bubble/electronic leveling), rad.
@@ -60,9 +63,13 @@ impl CrossedBarTorsion {
             name: "Crossed-Bar Torsion (Fused Silica, 3-Axis FT)",
             bar_length_m: 0.24,      // 240 mm bars fit cleanly in a ~300 mm portable head
             end_mass_kg: 0.050,      // 50 g tungsten end-bobs (100 g/bar, 200 g/pair)
-            ribbon_height_mm: 28.0,  // monolithic fused-silica flexure strip
+            ribbon_height_mm: 28.0,  // monolithic fused-silica taut-band ribbons
             ribbon_width_mm: 3.0,
             ribbon_thickness_mm: 0.080, // 80 µm fused-silica ribbon
+            topology: SuspensionTopology::TautBand {
+                preload_n: 3.0,          // > M g0 (~1.1 N) so all 3 orthogonal axes stay taut!
+                hub_half_height_mm: 12.0,
+            },
             full_tensor_3axis: true,
             level_tilt_rad: 1.0e-5,  // ~2 arcsec electronic tiltmeter leveling
             ambient_bias_e: 100.0,
@@ -87,6 +94,10 @@ impl CrossedBarTorsion {
             ribbon_height_mm: 40.0,
             ribbon_width_mm: 5.0,
             ribbon_thickness_mm: 0.140,
+            topology: SuspensionTopology::TautBand {
+                preload_n: 10.0,
+                hub_half_height_mm: 18.0,
+            },
             full_tensor_3axis: true,
             level_tilt_rad: 5.0e-6,
             ambient_bias_e: 100.0,
@@ -134,56 +145,70 @@ impl CrossedBarTorsion {
         2.0 * self.end_mass_kg * r_arm * r_arm + beam_mass * self.bar_length_m.powi(2) / 12.0
     }
 
-    /// Torsional spring constant `κ` of a rectangular suspension ribbon (Roark elastic + gravity tension),
-    /// in N·m/rad.
+    /// Principal moments of inertia `[I_xx, I_yy, I_zz]` of one bar (along X) about its COM, kg·m².
+    #[must_use]
+    pub fn principal_inertias(&self) -> [f64; 3] {
+        let r_arm = 0.5 * self.bar_length_m;
+        let r_bob = self.bob_radius_mm() * MM;
+        let beam_mass = self.bar_mass_kg() - 2.0 * self.end_mass_kg;
+        let i_bob_self = 2.0 * self.end_mass_kg * (0.4 * r_bob * r_bob);
+        let i_xx = i_bob_self + beam_mass * (0.008f64.powi(2) + 0.006f64.powi(2)) / 12.0;
+        let i_yy = i_bob_self
+            + 2.0 * self.end_mass_kg * r_arm * r_arm
+            + beam_mass * (self.bar_length_m.powi(2) + 0.006f64.powi(2)) / 12.0;
+        let i_zz = i_bob_self
+            + 2.0 * self.end_mass_kg * r_arm * r_arm
+            + beam_mass * (self.bar_length_m.powi(2) + 0.008f64.powi(2)) / 12.0;
+        [i_xx, i_yy, i_zz]
+    }
+
+    /// Full 6-DOF modal & stiffness analysis (torsion + Vlasov warping + 2 pendulum + 2 rocking + bounce).
+    #[must_use]
+    pub fn modal_6dof(&self) -> SixDofModalReport {
+        let spec = RibbonSpec {
+            height_mm: self.ribbon_height_mm,
+            width_mm: self.ribbon_width_mm,
+            thickness_mm: self.ribbon_thickness_mm,
+            topology: self.topology,
+        };
+        let (_, report) = analyze_ribbon_6dof(
+            &spec,
+            &self.flexure_material,
+            self.bar_mass_kg(),
+            self.principal_inertias(),
+        );
+        report
+    }
+
+    /// Torsional spring constant `κ` including Vlasov clamped-end warping restraint and gravity
+    /// tension stiffening, N·m/rad.
     #[must_use]
     pub fn torsional_stiffness(&self) -> f64 {
-        let g_shear = self.flexure_material.shear_modulus();
-        let w = self.ribbon_width_mm * MM;
-        let t = self.ribbon_thickness_mm * MM;
-        let h = self.ribbon_height_mm * MM;
-        // Roark rectangular strip torsion factor (for w/t >= 5: 1/3 - 0.21 t/w)
-        let shape = (1.0 / 3.0) - 0.21 * (t / w) * (1.0 - (t / w).powi(4) / 12.0);
-        let k_elastic = g_shear * w * t.powi(3) * shape / h;
-        // Gravity-tension stiffening of a suspended ribbon: M g w² / (12 h)
-        let k_gravity = self.bar_mass_kg() * G0 * w * w / (12.0 * h);
-        k_elastic + k_gravity
+        self.modal_6dof().kappa_total
     }
 
     /// Torsional resonant frequency `f_0`, Hz.
     #[must_use]
     pub fn resonant_freq_hz(&self) -> f64 {
-        (self.torsional_stiffness() / self.bar_inertia_zz()).sqrt() / (2.0 * PI)
+        self.modal_6dof().f_torsion_hz
     }
 
-    /// Gravitational-dilution Q enhancement: energy stored in lossless gravity tension (`k_gravity`)
-    /// has zero dissipation, boosting effective Q by `(k_elastic + k_gravity) / k_elastic` (Saulson 1990)!
+    /// Gravitational-dilution Q enhancement (Saulson 1990): lossless gravity tension boosts Q.
     #[must_use]
     pub fn effective_q(&self) -> f64 {
-        let g_shear = self.flexure_material.shear_modulus();
-        let w = self.ribbon_width_mm * MM;
-        let t = self.ribbon_thickness_mm * MM;
-        let h = self.ribbon_height_mm * MM;
-        let shape = (1.0 / 3.0) - 0.21 * (t / w) * (1.0 - (t / w).powi(4) / 12.0);
-        let k_elastic = g_shear * w * t.powi(3) * shape / h;
-        let dilution = self.torsional_stiffness() / k_elastic;
-        self.flexure_material.q_factor() * dilution
+        self.flexure_material.q_factor() * self.modal_6dof().q_dilution
     }
 
     /// Axial vertical sag of the suspension ribbon under 1g, mm (stiff axis -> sub-micron!).
     #[must_use]
     pub fn axial_sag_mm(&self) -> f64 {
-        let area = (self.ribbon_width_mm * MM) * (self.ribbon_thickness_mm * MM);
-        let h = self.ribbon_height_mm * MM;
-        (self.bar_mass_kg() * G0 * h / (self.flexure_material.youngs_modulus * area)) * 1e3
+        self.modal_6dof().axial_sag_mm
     }
 
     /// Axial tensile safety factor on the suspension ribbon under 1g.
     #[must_use]
     pub fn stress_safety_factor(&self) -> f64 {
-        let area = (self.ribbon_width_mm * MM) * (self.ribbon_thickness_mm * MM);
-        let sigma = self.bar_mass_kg() * G0 / area;
-        self.flexure_material.design_stress / sigma.max(1.0)
+        self.modal_6dof().axial_safety_factor
     }
 
     /// Symmetric Invar-36 cylindrical enclosure around the crossed-bar pair (mm).
@@ -286,13 +311,14 @@ impl GradiometerVariant for CrossedBarTorsion {
     }
 
     fn evaluate(&self, env: &Environment, dwell_s: f64, mc_samples: usize) -> Scorecard {
-        let f0 = self.resonant_freq_hz();
+        let modal = self.modal_6dof();
+        let f0 = modal.f_torsion_hz;
         let omega0 = 2.0 * PI * f0;
-        let q = self.effective_q();
+        let q = self.flexure_material.q_factor() * modal.q_dilution;
         let izz = self.bar_inertia_zz();
         let q_mom = self.quadrupole_moment();
-        let sag_mm = self.axial_sag_mm();
-        let sf = self.stress_safety_factor();
+        let sag_mm = modal.axial_sag_mm;
+        let sf = modal.axial_safety_factor;
 
         // Scissors tip differential displacement for 10 E:
         // Each bar rotates by ± (Q_mom / I_zz) * Γ / ω0²; differential tip motion = L * (Q_mom/I_zz) * Γ / ω0²
@@ -377,6 +403,12 @@ impl GradiometerVariant for CrossedBarTorsion {
         if f0 < 0.05 {
             warnings.push(format!("ultra-low f0 ({f0:.3} Hz) slow settling"));
         }
+        if modal.mode_separation_ratio < 5.0 {
+            warnings.push(format!(
+                "low parasitic mode separation ({:.1}x, min={:.2} Hz)",
+                modal.mode_separation_ratio, modal.min_parasitic_hz
+            ));
+        }
 
         Scorecard {
             variant_id: self.id.to_string(),
@@ -395,6 +427,8 @@ impl GradiometerVariant for CrossedBarTorsion {
             linear_cmrr_p95: lin_tol.cmrr_p95,
             angular_cmrr_p95: ang_tol.cmrr_p95,
             self_gravity_e: sg.static_gradient_e,
+            min_parasitic_hz: Some(modal.min_parasitic_hz),
+            mode_separation_ratio: Some(modal.mode_separation_ratio),
             noise,
             warnings,
         }

@@ -288,6 +288,10 @@ impl GradiometerVariant for LinearVertical {
             warnings.push(format!("1g spring dE/dT drift ({spring_1g_drift_e:.1} E)"));
         }
 
+        // Lowest parasitic mode of a double-leaf guided cantilever is transverse bending across width:
+        // k_trans / k_vert = (w / t)² => f_trans = f0 * (w / t)
+        let trans_hz = self.f0_hz * (self.flexure_width_mm / t_mm);
+
         Scorecard {
             variant_id: self.id.to_string(),
             variant_name: self.name.to_string(),
@@ -305,6 +309,8 @@ impl GradiometerVariant for LinearVertical {
             linear_cmrr_p95: lin_tol.cmrr_p95,
             angular_cmrr_p95: ang_tol.cmrr_p95,
             self_gravity_e: sg.static_gradient_e,
+            min_parasitic_hz: Some(trans_hz),
+            mode_separation_ratio: Some(trans_hz / self.f0_hz),
             noise,
             warnings,
         }

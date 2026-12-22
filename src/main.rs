@@ -11,6 +11,8 @@
 use std::path::PathBuf;
 
 use grad_core::environment::Environment;
+use grad_core::fem::{mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem};
+use grad_core::materials::FUSED_SILICA;
 use grad_core::tolerance::Rng;
 use grad_core::variant::{GradiometerVariant, export_solid_stl};
 use grad_mission::detection::{evaluate_detection, max_detection_depth_m};
@@ -189,6 +191,50 @@ fn main() {
     println!(
         "  5-sigma max depth: 2 m tunnel = {max_tun_opt:.1} m | 4x4x3 m room = {max_room_opt:.1} m | 10 m tunnel SNR = {:.1} (Pd={:.4})",
         det_10m.snr, det_10m.pd_at_pfa_1e4
+    );
+
+    // 4b. Layer 2A: CortenForge 3D Tet10 FEM + MuJoCo + 6-DOF Parasitic Modes of Optimized Head
+    println!("\n=== Layer 2A: CortenForge Tet10 FEM, MuJoCo & 6-DOF Modal Verification ===");
+    let fem = validate_flexure_with_tet10_fem(10.0, 2.5, 0.5, &FUSED_SILICA);
+    println!(
+        "  Tet10 3D FEM ({} tets, {} verts) on 10x2.5x0.5 mm Fused Silica coupon:",
+        fem.n_tets, fem.n_vertices
+    );
+    println!(
+        "    Bending : FEM={:.1} N/m vs Timoshenko-plate={:.1} N/m (diff {:.2}%)",
+        fem.fem_bending_n_per_m,
+        fem.analytic_bending_n_per_m,
+        fem.bending_rel_diff * 100.0
+    );
+    println!(
+        "    Torsion : FEM={:.3} vs Vlasov-clamped={:.3} N·m/rad (diff {:.2}%; Roark-free={:.3}, +{:.1}% warping)",
+        fem.fem_torsion_nm_per_rad,
+        fem.vlasov_clamped_torsion_nm_per_rad,
+        fem.torsion_vs_vlasov_rel_diff * 100.0,
+        fem.roark_free_torsion_nm_per_rad,
+        (fem.fem_torsion_nm_per_rad / fem.roark_free_torsion_nm_per_rad - 1.0) * 100.0
+    );
+    let m6 = d.modal_6dof();
+    let f_mj = mujoco_verify_torsion_freq_hz(m6.kappa_total, d.bar_inertia_zz(), d.bar_mass_kg())
+        .expect("MuJoCo verification");
+    println!(
+        "  Optimized Crossed-Bar 6-DOF modes (warping x{:.3}, Q-dilution x{:.2}):",
+        m6.warping_factor, m6.q_dilution
+    );
+    println!(
+        "    Torsion (sensing) = {:.4} Hz (MuJoCo RK4 = {:.4} Hz, err {:.2e})",
+        m6.f_torsion_hz,
+        f_mj,
+        (f_mj / m6.f_torsion_hz - 1.0).abs()
+    );
+    println!(
+        "    Parasitics        = soft [{:.2}, {:.2}] Hz | stiff [{:.2}, {:.2}] Hz | bounce {:.1} Hz (sep = {:.1}x)",
+        m6.f_soft_lower_hz,
+        m6.f_soft_upper_hz,
+        m6.f_stiff_lower_hz,
+        m6.f_stiff_upper_hz,
+        m6.f_bounce_hz,
+        m6.mode_separation_ratio
     );
 
     // 5. Security 3D full-tensor inversion demo using the optimized instrument's real noise floor

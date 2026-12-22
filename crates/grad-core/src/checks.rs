@@ -8,8 +8,13 @@ use cortenforge::cf_design::{ParamStore, Solid};
 use nalgebra::{Matrix3, Point3, Unit, UnitQuaternion, Vector3};
 
 use crate::exact;
-use crate::gravity::{EOTVOS, K_B, Lumps, MM, Pull, point_mass};
-use crate::materials::AL_6061;
+use crate::fem::{mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem};
+use crate::flexure::{
+    RibbonSpec, SuspensionTopology, analyze_ribbon_6dof, tensioned_beam_stiffness_2x2,
+    vlasov_warping_factor,
+};
+use crate::gravity::{EOTVOS, G0, K_B, Lumps, MM, Pull, point_mass};
+use crate::materials::{AL_6061, FUSED_SILICA};
 use crate::noise::{DampingModel, ROOM_TEMP_K, boxcar_rms, linear_thermal_accel_asd};
 use crate::self_gravity::{analyze_lumps, scale_lumps_constant_mass};
 use crate::tolerance::Rng;
@@ -396,10 +401,134 @@ fn noise_and_rng() -> Vec<Check> {
     ]
 }
 
+fn flexure_fem_and_mujoco() -> Vec<Check> {
+    // 1. Tensioned beam zero-tension limit -> exact Euler-Bernoulli [12 EI/h³, -6 EI/h², 4 EI/h]
+    let h = 0.03;
+    let ei = 1.0e-5;
+    let k0 = tensioned_beam_stiffness_2x2(h, ei, 0.0);
+    let eb_err = ((k0[(0, 0)] / (12.0 * ei / h.powi(3)) - 1.0).abs())
+        .max((k0[(0, 1)] / (-6.0 * ei / h.powi(2)) - 1.0).abs())
+        .max((k0[(1, 1)] / (4.0 * ei / h) - 1.0).abs());
+
+    // 2. High-tension string limit -> exact simple pendulum f = sqrt(g0/h)/(2π) & LIGO sqrt(EI*T)
+    let m = 1.0;
+    let t_str = m * G0;
+    let ei_tiny = 1e-12;
+    let k_str = tensioned_beam_stiffness_2x2(h, ei_tiny, t_str);
+    let k_pend_exact = t_str / h;
+    let k_ligo_exact = (ei_tiny * t_str).sqrt();
+    let str_err = ((k_str[(0, 0)] / k_pend_exact - 1.0).abs())
+        .max((k_str[(1, 1)] / k_ligo_exact - 1.0).abs());
+
+    // 3. Vlasov warping factor: approaches 1.0 for very slender strip (h/w = 1000) and > 1 for short
+    let w_long = vlasov_warping_factor(3.0, 0.003, 0.0001, &FUSED_SILICA);
+    let w_short = vlasov_warping_factor(0.010, 0.003, 0.0002, &FUSED_SILICA);
+
+    // 4. Full 6-DOF ribbon modal check: compare TopHanging vs dual-sided TautBand
+    let rib_hang = RibbonSpec {
+        height_mm: 30.0,
+        width_mm: 3.0,
+        thickness_mm: 0.08,
+        topology: SuspensionTopology::TopHanging { com_drop_mm: 15.0 },
+    };
+    let (k6, modal) = analyze_ribbon_6dof(&rib_hang, &FUSED_SILICA, 0.10, [5e-6, 4e-4, 4e-4]);
+    let sym_err = (k6 - k6.transpose()).norm() / k6.norm();
+
+    let rib_taut = RibbonSpec {
+        height_mm: 25.0,
+        width_mm: 3.0,
+        thickness_mm: 0.08,
+        topology: SuspensionTopology::TautBand {
+            preload_n: 3.0,
+            hub_half_height_mm: 12.0,
+        },
+    };
+    let (k6_taut, modal_taut) =
+        analyze_ribbon_6dof(&rib_taut, &FUSED_SILICA, 0.10, [5e-6, 4e-4, 4e-4]);
+    let rho_hang = k6[(0, 4)].abs() / (k6[(0, 0)] * k6[(4, 4)]).sqrt();
+    let rho_taut = k6_taut[(0, 4)].abs() / (k6_taut[(0, 0)] * k6_taut[(4, 4)]).sqrt();
+    let taut_para_ratio = modal.min_parasitic_hz / modal_taut.min_parasitic_hz; // < 0.8 means taut is >25% higher
+    let taut_lat_ratio = modal.f_soft_upper_hz / modal_taut.f_soft_upper_hz; // < 0.5 means taut is >2x higher
+    let sym_err_taut = (k6_taut - k6_taut.transpose()).norm() / k6_taut.norm();
+
+    // 5. Direct CortenForge `sim::soft` quadratic Tet10 3D FEM vs analytical bending & Vlasov torsion!
+    //    Coupon: 10 x 2.5 x 0.5 mm fused silica (well-conditioned 10x4x2 hex->480 Tet10 elements)
+    let fem = validate_flexure_with_tet10_fem(10.0, 2.5, 0.5, &FUSED_SILICA);
+    // Clamped torsion FEM must strictly exceed free-warping Roark (proving 3D warping restraint!)
+    let warping_detected = if fem.fem_torsion_nm_per_rad > fem.roark_free_torsion_nm_per_rad {
+        0.0
+    } else {
+        1.0
+    };
+
+    // 6. Direct CortenForge `sim::mujoco` RK4 6-DOF time-domain torsion oscillation check!
+    let f_mj = mujoco_verify_torsion_freq_hz(modal.kappa_total, 4e-4, 0.10)
+        .expect("MuJoCo torsion sim should succeed");
+    let mj_err = (f_mj / modal.f_torsion_hz - 1.0).abs();
+
+    vec![
+        Check {
+            what: "tensioned beam T=0 -> exact Euler-Bernoulli matrix",
+            off: eb_err,
+            limit: 1e-12,
+        },
+        Check {
+            what: "tensioned beam high-T -> pendulum T/h & LIGO sqrt(EI*T)",
+            off: str_err,
+            limit: 5e-3,
+        },
+        Check {
+            what: "Vlasov warping factor -> 1 for long strip & >1 for short",
+            off: (w_long - 1.0).abs().max(if w_short > 1.05 { 0.0 } else { 1.0 }),
+            limit: 2e-3,
+        },
+        Check {
+            what: "6-DOF ribbon stiffness matrix exact symmetry",
+            off: sym_err.max(sym_err_taut),
+            limit: 1e-14,
+        },
+        Check {
+            what: "taut-band raises min parasitic mode (hang/taut ratio)",
+            off: taut_para_ratio,
+            limit: 0.85,
+        },
+        Check {
+            what: "taut-band >2x stiffer lateral mode (hang/taut ratio)",
+            off: taut_lat_ratio,
+            limit: 0.5,
+        },
+        Check {
+            what: "taut-band cuts dimensionless u-theta coupling (rho_taut/hang)",
+            off: rho_taut / rho_hang,
+            limit: 0.35,
+        },
+        Check {
+            what: "CortenForge Tet10 3D FEM bending vs Timoshenko-plate",
+            off: fem.bending_rel_diff,
+            limit: 6e-2,
+        },
+        Check {
+            what: "CortenForge Tet10 3D FEM torsion vs Vlasov clamped theory",
+            off: fem.torsion_vs_vlasov_rel_diff,
+            limit: 8e-2,
+        },
+        Check {
+            what: "CortenForge Tet10 3D FEM captures warping stiffening > Roark",
+            off: warping_detected,
+            limit: 0.0,
+        },
+        Check {
+            what: "CortenForge MuJoCo RK4 torsion f0 vs analytical 6-DOF",
+            off: mj_err,
+            limit: 5e-4,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 8] = [
+    let groups: [fn() -> Vec<Check>; 9] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -408,6 +537,7 @@ pub fn all() -> Vec<Check> {
         mass_and_inertia,
         growing_and_cte,
         noise_and_rng,
+        flexure_fem_and_mujoco,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));

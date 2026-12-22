@@ -150,6 +150,10 @@ pub struct Scorecard {
     pub angular_cmrr_p95: f64,
     /// Static housing self-gravity at the sensing point, E.
     pub self_gravity_e: f64,
+    /// Lowest parasitic (non-sensing) mechanical mode frequency, Hz (if 6-DOF modal analysis applies).
+    pub min_parasitic_hz: Option<f64>,
+    /// Mode separation ratio `min_parasitic_hz / f0_hz` (higher = cleaner isolation from parasitic modes).
+    pub mode_separation_ratio: Option<f64>,
     /// Noise & drift budget over `dwell_s`, E.
     pub noise: NoiseBudget,
     /// Key design feasibility / warning flags (empty = clean).
