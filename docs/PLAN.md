@@ -15,6 +15,7 @@ CortenForge 0.10.0.
 | Variations | 4 pluggable architectures (`linear`, `gas`, `crossed_bar`, `rag`) on unified `GradiometerVariant` scorecard | done 2026-12-22 |
 | Gate 4 + Mission | Constrained joint optimizer (`<= 12 kg`, `f0 >= 0.30 Hz`, `SF >= 3`, `sep >= 5x`), 3D full-tensor LM inversion, STL export | done 2026-12-22 |
 | Layer 2A | 6-DOF tensioned-beam & Vlasov warping mechanics, `TautBand` vs `TopHanging`, CortenForge `Tet10` 3D FEM & `MuJoCo` RK4 verification | done 2026-12-22 |
+| Layer 2B | First-principles electrostatic force-rebalance, 1 kHz AC-carrier trim (kills patch-potential back-action), derived CMRR, PID+notch stability | done 2026-12-22 |
 
 ## Key Physics Findings (all numbers from `cargo run`, 2026-12-22, 38/38 checks passing)
 
@@ -39,9 +40,6 @@ CortenForge 0.10.0.
 
 ## Next Engineering Deep Dives
 
-- **Layer 2B — Closed-loop electrostatic rebalance & field calibration:** Replace the assumed
-  `1e-3` active trim factor with first-principles electrostatic actuator + PID/rebalance servo
-  dynamics (DAC voltage noise, actuator back-action, stability margin against the 1.88 Hz soft
-  rocking mode, calibration-mass trim sequence).
 - **Layer 2C — Clutter-robust multi-target inversion:** Jointly invert buried tunnels/rooms
-  alongside unknown surface clutter (operators, vehicles, walls, terrain) with Cramér-Rao bounds.
+  alongside unknown surface clutter (operators, vehicles, walls, sloped terrain) with Cramér-Rao
+  uncertainty bounds and false-alarm/clutter-rejection ROC curves.

@@ -312,6 +312,7 @@ impl GradiometerVariant for RotatingAccelerometer {
             self_gravity_e: sg.static_gradient_e,
             min_parasitic_hz: None,
             mode_separation_ratio: None,
+            servo: None,
             noise,
             warnings,
         }

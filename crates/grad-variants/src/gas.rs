@@ -301,6 +301,7 @@ impl GradiometerVariant for GeometricAntiSpring {
             self_gravity_e: sg.static_gradient_e,
             min_parasitic_hz: Some(trans_hz),
             mode_separation_ratio: Some(trans_hz / f0),
+            servo: None,
             noise,
             warnings,
         }

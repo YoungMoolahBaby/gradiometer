@@ -19,6 +19,7 @@ use grad_core::gravity::{EOTVOS, G0, MM};
 use grad_core::materials::{FUSED_SILICA, INVAR_36, Material, TUNGSTEN};
 use grad_core::noise::{DampingModel, ReadoutModel, boxcar_rms, torsional_thermal_torque_asd};
 use grad_core::self_gravity::analyze_housing;
+use grad_core::servo::{ElectrostaticActuatorSpec, analyze_crossed_bar_servo};
 use grad_core::tolerance::{FabricationGrade, Rng, ToleranceStats};
 use grad_core::variant::{GradiometerVariant, NoiseBudget, Scorecard, TensorChannel};
 
@@ -51,6 +52,8 @@ pub struct CrossedBarTorsion {
     pub damping: DampingModel,
     pub readout: ReadoutModel,
     pub fab: FabricationGrade,
+    /// First-principles electrostatic force-rebalance & stiffness-trim actuator spec (Layer 2B).
+    pub actuator: ElectrostaticActuatorSpec,
     pub voxel_mm: f64,
 }
 
@@ -79,6 +82,7 @@ impl CrossedBarTorsion {
             damping: DampingModel::Structural,
             readout: ReadoutModel::OPTICAL_HOMODYNE,
             fab: FabricationGrade::MONOLITHIC_ACTIVE_TRIM,
+            actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
             voxel_mm: 4.0,
         }
     }
@@ -107,6 +111,7 @@ impl CrossedBarTorsion {
             damping: DampingModel::Structural,
             readout: ReadoutModel::OPTICAL_HOMODYNE,
             fab: FabricationGrade::MONOLITHIC_ACTIVE_TRIM,
+            actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
             voxel_mm: 6.0,
         }
     }
@@ -232,7 +237,9 @@ impl CrossedBarTorsion {
         bob_p.union(bob_m).union(beam)
     }
 
-    fn run_tolerance_mc(&self, samples: usize) -> (ToleranceStats, ToleranceStats) {
+    /// Raw (untrimmed!) Monte Carlo machining tolerance ensemble — Layer 2B derives the active trim
+    /// from first principles instead of multiplying by an assumed constant.
+    fn run_raw_tolerance_mc(&self, samples: usize) -> (ToleranceStats, ToleranceStats) {
         let mut rng = Rng::seeded(0xC205_5BA2_0000_0002);
         let r_arm_mm = self.bar_length_m * 500.0;
         let m_bar = self.bar_mass_kg();
@@ -245,14 +252,9 @@ impl CrossedBarTorsion {
         let mut ang_mismatches = Vec::with_capacity(samples);
 
         for _ in 0..samples {
-            // Linear acceleration coupling: COM offset δr_cm from machining tolerances -> τ = M a δr_cm
-            // Equivalent dimensionless linear-rejection inverse: ε_lin = (M δr_cm L) / Q_mom
-            // (expressed relative to 1/L baseline so `a_vib * ε_lin / L` gives exact fake gradient!)
-            let dr_cm_m = (rng.normal() * self.fab.dim_sigma_mm * 2f64.sqrt() * MM).abs()
-                * self.fab.trim_factor;
+            let dr_cm_m = (rng.normal() * self.fab.dim_sigma_mm * 2f64.sqrt() * MM).abs();
             let eps_lin = (m_bar * dr_cm_m * self.bar_length_m) / q_mom;
 
-            // Angular acceleration rejection in scissors mode: depends on matching ω0² between bar 1 & bar 2
             let rel_w2 = |rng: &mut Rng| -> f64 {
                 let dt = (rng.normal() * self.fab.dim_sigma_mm) / t_mm;
                 let dw = (rng.normal() * self.fab.dim_sigma_mm) / w_mm;
@@ -265,7 +267,7 @@ impl CrossedBarTorsion {
             };
             let w1 = rel_w2(&mut rng);
             let w2 = rel_w2(&mut rng);
-            let eps_ang = 0.5 * ((w1 - w2) / (0.5 * (w1 + w2))).abs() * self.fab.trim_factor;
+            let eps_ang = 0.5 * ((w1 - w2) / (0.5 * (w1 + w2))).abs();
 
             lin_eq_mismatches.push(eps_lin);
             ang_mismatches.push(eps_ang);
@@ -347,15 +349,32 @@ impl GradiometerVariant for CrossedBarTorsion {
             None,
         );
 
-        // Tolerance Monte Carlo (Gate 1)
-        let (lin_tol, ang_tol) = self.run_tolerance_mc(mc_samples);
+        // Raw untrimmed machining Monte Carlo (Gate 1) -> First-principles Layer 2B electrostatic trim!
+        let (raw_lin, raw_ang) = self.run_raw_tolerance_mc(mc_samples);
+        let base_1s_e = (thermal_e.hypot(readout_e)) * dwell_s.sqrt();
+        let servo = analyze_crossed_bar_servo(
+            &self.actuator,
+            env,
+            dwell_s,
+            self.bar_length_m,
+            izz,
+            q_mom,
+            modal.kappa_total,
+            f0,
+            q,
+            modal.min_parasitic_hz,
+            raw_ang.p95_mismatch,
+            raw_lin.p95_mismatch,
+            base_1s_e,
+        );
+
         let linear_vib_e = boxcar_rms(
-            |_| env.linear_vib_asd * lin_tol.p95_mismatch / (self.bar_length_m * EOTVOS),
+            |_| env.linear_vib_asd * servo.derived_lin_mismatch / (self.bar_length_m * EOTVOS),
             dwell_s,
             None,
         );
         let angular_vib_e = boxcar_rms(
-            |_| env.angular_accel_asd * ang_tol.p95_mismatch / EOTVOS,
+            |_| env.angular_accel_asd * servo.derived_ang_mismatch / EOTVOS,
             dwell_s,
             None,
         );
@@ -385,6 +404,7 @@ impl GradiometerVariant for CrossedBarTorsion {
         .sqrt();
         let centrifugal_e = env.centrifugal_residual_e();
 
+        // Layer 2B DAC + gold patch-potential back-action enters `excess_e` directly!
         let noise = NoiseBudget::from_terms(
             thermal_e,
             readout_e,
@@ -392,7 +412,7 @@ impl GradiometerVariant for CrossedBarTorsion {
             angular_vib_e,
             centrifugal_e,
             thermal_drift_e,
-            0.0,
+            servo.back_action_noise_e,
         );
 
         let pairs = if self.full_tensor_3axis { 3.0 } else { 1.0 };
@@ -407,6 +427,15 @@ impl GradiometerVariant for CrossedBarTorsion {
             warnings.push(format!(
                 "low parasitic mode separation ({:.1}x, min={:.2} Hz)",
                 modal.mode_separation_ratio, modal.min_parasitic_hz
+            ));
+        }
+        if !servo.hardware_feasible {
+            warnings.push(format!(
+                "servo infeasible (Vb={:.1}V, pullin={:.2}, PM={:.1}deg, GM={:.1}dB)",
+                servo.trim_bias_v,
+                servo.pull_in_ratio,
+                servo.phase_margin_deg,
+                servo.parasitic_gain_margin_db
             ));
         }
 
@@ -424,11 +453,12 @@ impl GradiometerVariant for CrossedBarTorsion {
             static_sag_mm: sag_mm,
             stress_safety_factor: sf,
             disp_10e_m,
-            linear_cmrr_p95: lin_tol.cmrr_p95,
-            angular_cmrr_p95: ang_tol.cmrr_p95,
+            linear_cmrr_p95: servo.derived_lin_cmrr,
+            angular_cmrr_p95: servo.derived_ang_cmrr,
             self_gravity_e: sg.static_gradient_e,
             min_parasitic_hz: Some(modal.min_parasitic_hz),
             mode_separation_ratio: Some(modal.mode_separation_ratio),
+            servo: Some(servo),
             noise,
             warnings,
         }

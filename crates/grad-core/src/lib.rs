@@ -12,5 +12,6 @@ pub mod gravity;
 pub mod materials;
 pub mod noise;
 pub mod self_gravity;
+pub mod servo;
 pub mod tolerance;
 pub mod variant;

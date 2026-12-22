@@ -7,6 +7,7 @@ use cortenforge::cf_design::mechanism::mass::mass_properties;
 use cortenforge::cf_design::{ParamStore, Solid};
 use nalgebra::{Matrix3, Point3, Unit, UnitQuaternion, Vector3};
 
+use crate::environment::Environment;
 use crate::exact;
 use crate::fem::{mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem};
 use crate::flexure::{
@@ -17,6 +18,7 @@ use crate::gravity::{EOTVOS, G0, K_B, Lumps, MM, Pull, point_mass};
 use crate::materials::{AL_6061, FUSED_SILICA};
 use crate::noise::{DampingModel, ROOM_TEMP_K, boxcar_rms, linear_thermal_accel_asd};
 use crate::self_gravity::{analyze_lumps, scale_lumps_constant_mass};
+use crate::servo::{ElectrostaticActuatorSpec, analyze_crossed_bar_servo};
 use crate::tolerance::Rng;
 
 /// One physics verification check: actual error vs allowed limit.
@@ -525,10 +527,116 @@ fn flexure_fem_and_mujoco() -> Vec<Check> {
     ]
 }
 
+fn servo_and_electrostatics() -> Vec<Check> {
+    let spec = ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP;
+    let vb = 15.0;
+    // 1. Linearized force gain ∂F/∂(dV) vs central difference of exact nonlinear parallel-plate law
+    let dv = 1e-4;
+    let fd_gv = (spec.differential_force_n(0.0, vb, dv) - spec.differential_force_n(0.0, vb, -dv))
+        / (2.0 * dv);
+    let exact_gv = spec.force_gain_n_per_v(vb);
+
+    // 2. Linearized negative stiffness |∂F/∂x| vs central difference of exact nonlinear law
+    let dx = 1e-7;
+    let fd_kes = (spec.differential_force_n(dx, vb, 0.0) - spec.differential_force_n(-dx, vb, 0.0))
+        / (2.0 * dx);
+    let exact_kes = spec.neg_stiffness_n_per_m(vb);
+
+    // 3. Antisymmetry & exact zero force at null
+    let f0 = spec.differential_force_n(0.0, vb, 0.0).abs();
+    let sym = (spec.differential_force_n(1e-5, vb, 0.2) + spec.differential_force_n(-1e-5, vb, -0.2))
+        .abs();
+
+    // 4. Back-action force gain scales exactly as 1/d0² when gap doubles
+    let mut wide = spec;
+    wide.gap_mm = 2.0 * spec.gap_mm;
+    let gap_scale_err = (wide.force_gain_n_per_v(vb) / exact_gv - 0.25).abs();
+
+    // 5. Full Layer 2B servo + trim report on a 0.30 Hz / 1.88 Hz parasitic crossed-bar plant
+    let izz = 2.0e-4;
+    let kappa = (2.0 * PI * 0.30).powi(2) * izz;
+    let rep = analyze_crossed_bar_servo(
+        &spec,
+        &Environment::PORTABLE_QUIET,
+        60.0,
+        0.10,
+        izz,
+        0.95 * izz,
+        kappa,
+        0.30,
+        1.0e6,
+        1.88,
+        0.02, // 2% raw machining mismatch
+        0.005,
+        0.05,
+    );
+    let servo_ok = if rep.hardware_feasible
+        && rep.phase_margin_deg >= 45.0
+        && rep.parasitic_gain_margin_db >= 12.0
+    {
+        0.0
+    } else {
+        1.0
+    };
+
+    // 6. AC-carrier actuation slashes low-f gold patch-potential back-action by >100x vs DC bias!
+    let mut dc_spec = spec;
+    dc_spec.ac_carrier_hz = None;
+    let dc_rep = analyze_crossed_bar_servo(
+        &dc_spec,
+        &Environment::PORTABLE_QUIET,
+        60.0,
+        0.10,
+        izz,
+        0.95 * izz,
+        kappa,
+        0.30,
+        1.0e6,
+        1.88,
+        0.02,
+        0.005,
+        0.05,
+    );
+    let ac_vs_dc_ratio = rep.back_action_noise_e / dc_rep.back_action_noise_e;
+
+    vec![
+        Check {
+            what: "electrostatic force gain dF/dV vs nonlinear parallel-plate",
+            off: (fd_gv / exact_gv - 1.0).abs(),
+            limit: 1e-8,
+        },
+        Check {
+            what: "electrostatic negative stiffness |dF/dx| vs nonlinear law",
+            off: (fd_kes / exact_kes - 1.0).abs(),
+            limit: 1e-7,
+        },
+        Check {
+            what: "electrostatic differential force null & exact antisymmetry",
+            off: f0.max(sym),
+            limit: 1e-18,
+        },
+        Check {
+            what: "electrostatic force gain scales as 1/d0^2 with gap",
+            off: gap_scale_err,
+            limit: 1e-12,
+        },
+        Check {
+            what: "PID + notch servo achieves PM>=45 deg, GM>=12 dB & feasible trim",
+            off: servo_ok,
+            limit: 0.0,
+        },
+        Check {
+            what: "1 kHz AC-carrier cuts patch back-action noise >100x vs DC",
+            off: ac_vs_dc_ratio,
+            limit: 1e-2,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 9] = [
+    let groups: [fn() -> Vec<Check>; 10] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -538,6 +646,7 @@ pub fn all() -> Vec<Check> {
         growing_and_cte,
         noise_and_rng,
         flexure_fem_and_mujoco,
+        servo_and_electrostatics,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));

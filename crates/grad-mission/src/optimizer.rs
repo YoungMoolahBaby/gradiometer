@@ -115,6 +115,16 @@ pub fn optimize_crossed_bar(
         if total_mass > constraints.max_total_head_mass_kg {
             return 1e6 + (total_mass - constraints.max_total_head_mass_kg) * 1e5;
         }
+        if let Some(sv) = sc.servo
+            && !sv.hardware_feasible
+        {
+            return 1e5
+                + (45.0 - sv.phase_margin_deg).max(0.0) * 1e3
+                + (12.0 - sv.parasitic_gain_margin_db).max(0.0) * 1e3
+                + (sv.pull_in_ratio - 0.35).max(0.0) * 1e5
+                + (1000.0 - sv.max_gradient_range_e).max(0.0) * 1e2
+                + (sv.trim_bias_v - d.actuator.v_max_v + 1e-6).max(0.0) * 1e3;
+        }
         sc.noise.total_e
     };
 

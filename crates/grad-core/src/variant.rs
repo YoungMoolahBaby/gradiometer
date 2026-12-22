@@ -7,6 +7,7 @@ use nalgebra::Matrix3;
 use serde::{Deserialize, Serialize};
 
 use crate::environment::Environment;
+use crate::servo::ServoTrimReport;
 
 /// Which component(s) of the gravity gradient tensor `Γ` an architecture senses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +155,8 @@ pub struct Scorecard {
     pub min_parasitic_hz: Option<f64>,
     /// Mode separation ratio `min_parasitic_hz / f0_hz` (higher = cleaner isolation from parasitic modes).
     pub mode_separation_ratio: Option<f64>,
+    /// First-principles electrostatic force-rebalance & trim servo report (Layer 2B).
+    pub servo: Option<ServoTrimReport>,
     /// Noise & drift budget over `dwell_s`, E.
     pub noise: NoiseBudget,
     /// Key design feasibility / warning flags (empty = clean).

@@ -5,8 +5,8 @@ targeting security void, tunnel, hidden-room, and shielded-mass detection, model
 [CortenForge](https://github.com/via-balaena/CortenForge) 0.10.0.
 
 ```
-cargo test --workspace            # 38/38 verified physics checks across all crates
-cargo run                         # checks, target signals, 4-variant x 4-env trade study, Gate 4 opt, 3D inversion
+cargo test --workspace            # 56/56 verified physics checks across all crates
+cargo run                         # checks, target signals, 4-variant x 4-env trade study, Gate 4 opt, Layer 2A/2B, 3D inversion
 cargo run -- --json report.json   # export machine-readable scorecard + optimization JSON
 cargo run -- --stl out_stl/       # export CortenForge Solid CAD assemblies as binary STL
 ```
@@ -27,16 +27,16 @@ cargo run -- --stl out_stl/       # export CortenForge Solid CAD assemblies as b
   contraband, operator clutter), Neyman-Pearson detection / 5σ max depth, Levenberg-Marquardt
   5-component full-tensor 3D inversion, and Gate 4 constrained multidisciplinary optimizer.
 
-## Key Results (`cargo run`, 2026-12-22, 38/38 physics checks passing)
+## Key Results (`cargo run`, 2026-12-22, 56/56 physics checks passing)
 
-| Variant | Quiet (60 s) | Urban (60 s) | Portal (30 s) | Mobile (10 s) | 1g Sag | Bottleneck (Quiet) |
+| Variant | Quiet (60 s) | Urban (60 s) | Portal (30 s) | Mobile (10 s) | 1g Sag | Primary Bottleneck |
 |---|---:|---:|---:|---:|---:|---|
 | `linear_1000hz` (study) | 3237 E | 6092 E | 1853 E | 25515 E | 0.000 mm | 1g `dE/dT` drift |
 | `linear_10hz` | 2252 E | 5629 E | 225 E | 1971 E | 2.484 mm | 1g `dE/dT` drift |
 | `gas_elinvar` | 863 E | 2158 E | 86.3 E | 5144 E | 0.276 mm | 1g `dE/dT` drift |
-| `crossed_bar_ft` (3-axis) | **0.004 E** | 0.146 E | **0.007 E** | 6.69 E | **0.002 mm** | centrif / ang_vib |
-| `crossed_bar_opt` (<=12 kg) | **0.008 E** | — | — | — | **0.002 mm** | portable constrained |
-| `rag_ftg` (3-disk 2ω) | 0.116 E | **0.139 E** | 0.164 E | **4.53 E** | 0.324 mm* | optical readout / vib |
+| `crossed_bar_ft` (3-axis) | **0.003 E** | **0.099 E** | **0.003 E** | 15.72 E | **0.001 mm** | centrif / lin_vib |
+| `crossed_bar_opt` (9.36 kg) | **0.009 E** | — | — | — | **0.001 mm** | portable constrained |
+| `rag_ftg` (3-disk 2ω) | 0.116 E | 0.139 E | 0.164 E | **4.53 E** | 0.324 mm* | optical readout / vib |
 
 *\*`rag_ftg` sag is closed-loop-nulled `1ω` dynamic component on canted umbrella disks.*
 

@@ -236,6 +236,24 @@ fn main() {
         m6.f_bounce_hz,
         m6.mode_separation_ratio
     );
+    if let Some(sv) = o.servo {
+        println!("\n=== Layer 2B: First-Principles Electrostatic Trim, Patch Noise & PID Servo ===");
+        println!(
+            "  Trim bias = {:.2} V (pull-in {:.2}% of κ) | dynamic range = ±{:.0} E | feasible = {}",
+            sv.trim_bias_v,
+            sv.pull_in_ratio * 100.0,
+            sv.max_gradient_range_e,
+            sv.hardware_feasible
+        );
+        println!(
+            "  Derived CMRR (no assumed trim): lin = {:.2e} | ang = {:.2e} | DAC+patch back-action = {:.4} E",
+            sv.derived_lin_cmrr, sv.derived_ang_cmrr, sv.back_action_noise_e
+        );
+        println!(
+            "  Closed-loop PID+notch: crossover = {:.2} Hz | phase margin = {:.1} deg | parasitic GM = {:.1} dB",
+            sv.crossover_hz, sv.phase_margin_deg, sv.parasitic_gain_margin_db
+        );
+    }
 
     // 5. Security 3D full-tensor inversion demo using the optimized instrument's real noise floor
     println!("\n=== Full-Tensor 3D Tunnel Localization Demo (9 stations x 2 m spacing) ===");

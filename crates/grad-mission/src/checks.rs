@@ -132,13 +132,19 @@ pub fn all() -> Vec<Check> {
     let o = &opt.optimized_scorecard;
     let m6 = opt.optimized_design.modal_6dof();
     let total_mass = o.active_mass_kg + o.housing_mass_kg;
+    let servo_bad = if o.servo.is_some_and(|s| s.hardware_feasible) {
+        0.0
+    } else {
+        1.0
+    };
     let violation = (c.min_f0_hz - m6.f_torsion_hz)
         .max(c.min_mode_separation - m6.mode_separation_ratio)
         .max(c.min_safety_factor - m6.axial_safety_factor)
         .max(total_mass - c.max_total_head_mass_kg)
+        .max(servo_bad)
         .max(0.0);
     checks.push(Check {
-        what: "Gate 4 optimizer strictly satisfies mass/f0/SF/5x-mode bounds",
+        what: "Gate 4 optimizer strictly satisfies mass/f0/SF/5x-mode/servo",
         off: violation,
         limit: 0.0,
     });

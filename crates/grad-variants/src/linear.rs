@@ -311,6 +311,7 @@ impl GradiometerVariant for LinearVertical {
             self_gravity_e: sg.static_gradient_e,
             min_parasitic_hz: Some(trans_hz),
             mode_separation_ratio: Some(trans_hz / self.f0_hz),
+            servo: None,
             noise,
             warnings,
         }
