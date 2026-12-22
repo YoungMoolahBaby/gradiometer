@@ -1,0 +1,14 @@
+[package]
+name = "grad-mission"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Security mission scenarios, 3D full-tensor inversion, detection bounds, and Gate 4 joint design optimizer"
+publish = false
+
+[dependencies]
+nalgebra.workspace = true
+rayon.workspace = true
+serde.workspace = true
+grad-core.workspace = true
+grad-variants.workspace = true

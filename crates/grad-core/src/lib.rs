@@ -1,0 +1,14 @@
+//! Shared physics core for high-tier gravity gradiometer engineering with CortenForge.
+//!
+//! Units: positions/shapes in mm (`cf_design`), density in kg/m³, outputs in SI (`m/s²`, `1/s²`),
+//! gradients reported in Eötvös (`1 E = 1e-9 / s²`).
+
+pub mod checks;
+pub mod environment;
+pub mod exact;
+pub mod gravity;
+pub mod materials;
+pub mod noise;
+pub mod self_gravity;
+pub mod tolerance;
+pub mod variant;

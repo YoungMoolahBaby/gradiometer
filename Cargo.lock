@@ -1046,11 +1046,46 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
-name = "gradiometer"
+name = "grad-core"
 version = "0.1.0"
 dependencies = [
  "cortenforge",
  "nalgebra 0.34.2",
+ "rayon",
+ "serde",
+]
+
+[[package]]
+name = "grad-mission"
+version = "0.1.0"
+dependencies = [
+ "grad-core",
+ "grad-variants",
+ "nalgebra 0.34.2",
+ "rayon",
+ "serde",
+]
+
+[[package]]
+name = "grad-variants"
+version = "0.1.0"
+dependencies = [
+ "cortenforge",
+ "grad-core",
+ "nalgebra 0.34.2",
+ "serde",
+]
+
+[[package]]
+name = "gradiometer"
+version = "0.1.0"
+dependencies = [
+ "cortenforge",
+ "grad-core",
+ "grad-mission",
+ "grad-variants",
+ "nalgebra 0.34.2",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,69 +1,261 @@
-//! Prints the checks, then what they let us say about the instrument so far.
+//! Gradiometer engineering CLI:
+//! 1. Verifies every physics check across `grad-core`, `grad-variants`, and `grad-mission`.
+//! 2. Prints security target signal table (including exact 2D line tunnels vs 3D chambers).
+//! 3. Runs the head-to-head scorecard of all 4 architectures across deployment profiles.
+//! 4. Runs the Gate 4 joint optimizer on the top portable architecture + 3D tunnel inversion demo.
+//!
+//! Optional CLI flags:
+//! - `--json <path>`  dump full machine-readable trade-study JSON
+//! - `--stl <dir>`    export CortenForge `Solid` meshes of the top variants via `cf_mesh`
 
-use cortenforge::cf_design::Solid;
-use gradiometer::gravity::Lumps;
-use gradiometer::study::{Device, NOMINAL, signal, void_mass};
-use gradiometer::{checks, exact};
-use nalgebra::{Point3, Vector3};
+use std::path::PathBuf;
 
-const STEEL: f64 = 7850.0;
-const ALUMINIUM: f64 = 2700.0;
+use grad_core::environment::Environment;
+use grad_core::tolerance::Rng;
+use grad_core::variant::{GradiometerVariant, export_solid_stl};
+use grad_mission::detection::{evaluate_detection, max_detection_depth_m};
+use grad_mission::inversion::{TensorStation, invert_tunnel};
+use grad_mission::optimizer::{DesignConstraints, optimize_crossed_bar};
+use grad_mission::scene::SecurityScene;
+use grad_variants::crossed_bar::CrossedBarTorsion;
+use grad_variants::standard_portfolio;
+use nalgebra::Point3;
 
 fn main() {
-    let checks = checks::all();
-    println!("Checks against known answers (off / allowed)");
-    for check in &checks {
-        let verdict = if check.passes() { "ok  " } else { "FAIL" };
-        println!(
-            "  {verdict} {:<54} {:.1e} / {:.1e}",
-            check.what, check.off, check.limit
-        );
-    }
+    let args: Vec<String> = std::env::args().collect();
+    let json_path = flag_value(&args, "--json").map(PathBuf::from);
+    let stl_dir = flag_value(&args, "--stl").map(PathBuf::from);
 
-    println!("\nSignals, in Eotvos, at 3, 5 and 10 m");
-    for (what, mass) in [
-        ("tunnel, a void 2 m across", void_mass(1.0)),
-        ("chamber, a void 4 m across", void_mass(2.0)),
-        ("a person", 70.0),
-    ] {
-        let [a, b, c] = [3.0, 5.0, 10.0].map(|r| signal(mass, r));
-        println!("  {what:<28} {a:8.2} {b:8.2} {c:8.2}");
-    }
+    // 1. Physics verification gate (core + variants + mission)
+    let mut all_checks = Vec::new();
+    all_checks.extend(grad_core::checks::all());
+    all_checks.extend(grad_variants::checks::all());
+    all_checks.extend(grad_mission::checks::all());
 
-    println!("\nThe instrument's own gravity, in Eotvos (vertical)");
-    let side = (0.2 / STEEL).cbrt() * 1e3;
-    let half = Vector3::repeat(side / 2.0);
-    let below = Point3::new(0.0, 0.0, -30.0);
-    let block = Lumps::new(&Solid::cuboid(half).translate(below.coords), STEEL, 0.5);
-    let cut_up = block.pull(&Point3::origin()).eotvos()[(2, 2)];
-    let exactly = exact::cuboid(&below, &half, STEEL, &Point3::origin()).eotvos()[(2, 2)];
-    println!("  200 g steel block 3 cm below   {cut_up:7.1} (exact {exactly:.1})");
-    for half_height in [20.0, 25.0, 30.0, 35.0] {
-        let can =
-            Solid::cylinder(33.0, half_height + 3.0).subtract(Solid::cylinder(30.0, half_height));
-        let lumps = Lumps::new(&can, ALUMINIUM, 0.5);
-        let own = lumps.pull(&Point3::origin()).eotvos()[(2, 2)];
-        println!(
-            "  middle of a {:.0} x {:.0} mm can, {:3.0} g {own:7.1}",
-            60.0,
-            2.0 * half_height,
-            lumps.mass() * 1e3
-        );
+    let passed = all_checks.iter().filter(|c| c.passes()).count();
+    println!("=== Physics Checks ({passed}/{} passed) ===", all_checks.len());
+    for c in &all_checks {
+        let tag = if c.passes() { "ok  " } else { "FAIL" };
+        println!("  {tag} {:<62} {:.1e} / {:.1e}", c.what, c.off, c.limit);
     }
-
-    println!("\nThe study's middle device, by how stiff its springs are");
-    println!("  spring     hidden by heat, 100 s   moves for 10 E   sags under gravity");
-    for f0 in [1000.0, 100.0, 10.0, 3.0] {
-        let device = Device { f0, ..NOMINAL };
-        println!(
-            "  {f0:5.0} Hz   {:14.2} E {:19.1e} m {:15.1e} m",
-            device.floor(100.0),
-            device.movement(10.0),
-            device.sag()
-        );
-    }
-
-    if checks.iter().any(|check| !check.passes()) {
+    if passed != all_checks.len() {
+        eprintln!("ABORT: physics checks failed.");
         std::process::exit(1);
     }
+
+    // 2. Security target signals (exact 2D tunnel vs 3D hidden room vs contraband vs clutter)
+    println!("\n=== Security Target Signals (|Γ_zz| in Eotvos at 3, 5, 10 m) ===");
+    for (label, vals) in [
+        (
+            "2 m dia horizontal tunnel (exact 2D line)",
+            [3.0, 5.0, 10.0].map(|d| {
+                SecurityScene::smuggling_tunnel(d, 1.0)
+                    .target_pull_at_m(&Point3::origin())
+                    .eotvos()[(2, 2)]
+                    .abs()
+            }),
+        ),
+        (
+            "4x4x3 m hidden room (exact 3D cuboid)",
+            [3.0, 5.0, 10.0].map(|d| {
+                SecurityScene::hidden_room(d, 4.0, 3.0)
+                    .target_pull_at_m(&Point3::origin())
+                    .eotvos()[(2, 2)]
+                    .abs()
+            }),
+        ),
+        (
+            "500 kg shielded high-Z contraband (lateral)",
+            [3.0, 5.0, 10.0].map(|d| {
+                SecurityScene::shielded_contraband(d, 500.0)
+                    .target_pull_at_m(&Point3::origin())
+                    .eotvos()[(0, 0)]
+                    .abs()
+            }),
+        ),
+    ] {
+        println!(
+            "  {label:<44} {:7.1} E {:7.1} E {:7.2} E",
+            vals[0], vals[1], vals[2]
+        );
+    }
+
+    // 3. Head-to-head scorecard across all architectures and deployment environments
+    let portfolio = standard_portfolio();
+    let envs = [
+        Environment::PORTABLE_QUIET,
+        Environment::PORTABLE_URBAN,
+        Environment::FIXED_PORTAL,
+        Environment::MOBILE_VEHICLE,
+    ];
+    let mut all_scorecards = Vec::new();
+
+    for env in &envs {
+        println!(
+            "\n=== Deployment: {} (dwell = {:.0} s) ===",
+            env.name, env.default_dwell_s
+        );
+        println!(
+            "  {:<20} {:>6} {:>7} {:>8} {:>9} {:>8} {:>8} {:>8} {:>9} {:>6}",
+            "variant",
+            "f0 Hz",
+            "sag mm",
+            "10E disp",
+            "tot E",
+            "therm E",
+            "drift E",
+            "vib E",
+            "5s tun m",
+            "limit"
+        );
+        for v in &portfolio {
+            let sc = v.evaluate(env, env.default_dwell_s, 1_500);
+            let vib_e = sc.noise.linear_vib_e.hypot(sc.noise.angular_vib_e);
+            let max_tun = max_detection_depth_m(
+                sc.channel,
+                sc.noise.total_e,
+                5.0,
+                1.5,
+                40.0,
+                |d| SecurityScene::smuggling_tunnel(d, 1.0),
+            );
+            println!(
+                "  {:<20} {:>6.2} {:>7.3} {:>8.1e} {:>9.3} {:>8.3} {:>8.3} {:>8.3} {:>8.1}m {:>6}",
+                sc.variant_id,
+                sc.f0_hz,
+                sc.static_sag_mm,
+                sc.disp_10e_m,
+                sc.noise.total_e,
+                sc.noise.thermal_e,
+                sc.noise.thermal_drift_e,
+                vib_e,
+                max_tun,
+                sc.noise.bottleneck()
+            );
+            all_scorecards.push(sc);
+        }
+    }
+
+    // 4. Gate 4 joint design optimization (Portable High-Tier Crossed-Bar)
+    println!("\n=== Gate 4 Joint Optimization (Portable Quiet, 60 s dwell, <= 12 kg head) ===");
+    let opt = optimize_crossed_bar(
+        &CrossedBarTorsion::portable_fused_silica(),
+        &Environment::PORTABLE_QUIET,
+        60.0,
+        &DesignConstraints::PORTABLE_HIGH_TIER,
+    );
+    let b = &opt.baseline_scorecard;
+    let o = &opt.optimized_scorecard;
+    let d = &opt.optimized_design;
+    println!(
+        "  Baseline : {:.4} E (L={:.2} m, f0={:.2} Hz, Q={:.1e}, mass={:.2} kg, bottleneck={})",
+        b.noise.total_e,
+        b.baseline_m,
+        b.f0_hz,
+        b.q_factor,
+        b.active_mass_kg + b.housing_mass_kg,
+        b.noise.bottleneck()
+    );
+    println!(
+        "  Optimized: {:.4} E (L={:.3} m, bob={:.0} g, ribbon={:.1}x{:.2}x{:.3} mm, f0={:.2} Hz, SF={:.1}, mass={:.2} kg, evals={})",
+        o.noise.total_e,
+        d.bar_length_m,
+        d.end_mass_kg * 1e3,
+        d.ribbon_height_mm,
+        d.ribbon_width_mm,
+        d.ribbon_thickness_mm,
+        o.f0_hz,
+        o.stress_safety_factor,
+        o.active_mass_kg + o.housing_mass_kg,
+        opt.evaluations
+    );
+    let max_tun_opt = max_detection_depth_m(
+        o.channel,
+        o.noise.total_e,
+        5.0,
+        1.5,
+        60.0,
+        |depth| SecurityScene::smuggling_tunnel(depth, 1.0),
+    );
+    let max_room_opt = max_detection_depth_m(
+        o.channel,
+        o.noise.total_e,
+        5.0,
+        2.5,
+        40.0,
+        |depth| SecurityScene::hidden_room(depth, 4.0, 3.0),
+    );
+    let det_10m = evaluate_detection(o, &SecurityScene::smuggling_tunnel(10.0, 1.0));
+    println!(
+        "  5-sigma max depth: 2 m tunnel = {max_tun_opt:.1} m | 4x4x3 m room = {max_room_opt:.1} m | 10 m tunnel SNR = {:.1} (Pd={:.4})",
+        det_10m.snr, det_10m.pd_at_pfa_1e4
+    );
+
+    // 5. Security 3D full-tensor inversion demo using the optimized instrument's real noise floor
+    println!("\n=== Full-Tensor 3D Tunnel Localization Demo (9 stations x 2 m spacing) ===");
+    let true_x = 1.4;
+    let true_depth = 8.5;
+    let true_r = 1.0;
+    let mut demo_scene = SecurityScene::smuggling_tunnel(true_depth, true_r);
+    if let grad_mission::scene::Anomaly::InfiniteTunnel { axis_point_m, .. } =
+        &mut demo_scene.targets[0]
+    {
+        axis_point_m[0] = true_x;
+    }
+    let mut rng = Rng::seeded(0x5EC0_2026_0000_0001);
+    let stations: Vec<TensorStation> = (-4..=4)
+        .map(|k| {
+            let pos = [k as f64 * 2.0, 0.0, 0.0];
+            let mut st = TensorStation::from_pull(pos, &demo_scene.target_pull_at_m(&Point3::from(pos)));
+            for v in &mut st.measured_e {
+                *v += rng.normal() * o.noise.total_e;
+            }
+            st
+        })
+        .collect();
+    let inv = invert_tunnel(&stations, [0.0, 5.0, -5000.0]);
+    println!(
+        "  True : x={true_x:+.2} m, depth={true_depth:.2} m, radius={true_r:.2} m (noise sigma={:.4} E)",
+        o.noise.total_e
+    );
+    println!(
+        "  Est  : x={:+.2} m, depth={:.2} m, radius={:.2} m (fit RMS={:.4} E in {} iters)",
+        inv.x_m, inv.depth_m, inv.implied_radius_m, inv.rms_residual_e, inv.iterations
+    );
+
+    if let Some(path) = json_path {
+        let payload = serde_json::json!({
+            "scorecards": all_scorecards,
+            "gate4_optimization": opt,
+            "inversion_demo": inv,
+        });
+        std::fs::write(&path, serde_json::to_string_pretty(&payload).unwrap())
+            .expect("write json report");
+        println!("\nWrote JSON report to {}", path.display());
+    }
+
+    if let Some(dir) = stl_dir {
+        std::fs::create_dir_all(&dir).expect("create stl output dir");
+        for (name, solid) in [
+            ("crossed_bar_optimized.stl", opt.optimized_design.build_solid()),
+            (
+                "gas_elinvar.stl",
+                grad_variants::gas::GeometricAntiSpring::elinvar_portable().build_solid(),
+            ),
+            (
+                "rag_ftg.stl",
+                grad_variants::rag::RotatingAccelerometer::ftg_precision().build_solid(),
+            ),
+        ] {
+            let out = dir.join(name);
+            match export_solid_stl(&solid, 2.5, &out) {
+                Ok(tris) => println!("Exported {} ({tris} triangles)", out.display()),
+                Err(e) => eprintln!("Failed exporting {}: {e}", out.display()),
+            }
+        }
+    }
+}
+
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
 }

@@ -1,16 +1,44 @@
-[package]
-name = "gradiometer"
+[workspace]
+resolver = "3"
+members = [
+    "crates/grad-core",
+    "crates/grad-variants",
+    "crates/grad-mission",
+    ".",
+]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "A gravity gradiometer for finding tunnels and hidden rooms, modelled with CortenForge"
+
+[workspace.dependencies]
+cortenforge = "0.10.0"
+nalgebra = "0.34"
+rayon = "1.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+grad-core = { path = "crates/grad-core" }
+grad-variants = { path = "crates/grad-variants" }
+grad-mission = { path = "crates/grad-mission" }
+
+[package]
+name = "gradiometer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "A high-tier gravity gradiometer engineering suite for security void/tunnel detection, modelled with CortenForge"
 publish = false
 
 [dependencies]
-cortenforge = "0.10.0"
-nalgebra = "0.34" # the version cf_design uses
+cortenforge.workspace = true
+nalgebra.workspace = true
+serde_json.workspace = true
+grad-core.workspace = true
+grad-variants.workspace = true
+grad-mission.workspace = true
 
-# Optimise the dependencies even in dev builds: walking a shape cell by cell is slow without it.
+# Optimise dependencies even in dev builds: walking a shape cell by cell is slow without it.
 [profile.dev]
 opt-level = 1
 

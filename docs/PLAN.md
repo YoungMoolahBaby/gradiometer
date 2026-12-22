@@ -1,35 +1,46 @@
 # Plan
 
-The goal: a room-temperature gravity gradiometer for voids and tunnels a few metres away, held
-still while it measures. The study (CortenForge, `docs/studies/gradiometer`) has the reasoning.
+The goal: a high-tier room-temperature gravity gradiometer suite for security void/tunnel/room
+detection, built as a shared physics core + pluggable mechanical variations in pure Rust on
+CortenForge 0.10.0.
 
-## Steps
+## Status
 
-| Step | What | Status |
+| Step / Gate | What | Status |
 |---|---|---|
-| 1 | Gravity model: shape in, gradient out, and its change with the shape | done 2026-12-22 |
-| Gate 1 | Does designing the two masses as a pair match them better than hand-trimming, with real tolerances? Needs about 1 part in a million; by hand it is 1 in 1,000 to 10,000 | next; can stop the project |
-| Gate 2 | Noise: heat (how long the masses ring) plus the readout | hard |
-| Gate 3 | The instrument's own gravity, and its drift with temperature | |
-| Gate 4 | All of it in one optimisation | |
+| Step 1 | Gravity model: CortenForge `Solid` -> `Lumps`, exact cuboid/ball/2D-tunnel, `param_gradient` | done 2026-12-22 |
+| Core + Gate 1 | Workspace (`grad-core`), materials, seeded Monte Carlo tolerance/CMRR engine | done 2026-12-22 |
+| Gate 2 | Viscous & structural (`1/f`, Saulson 1990) thermal noise + optical/capacitive readouts + 4 deployment environments | done 2026-12-22 |
+| Gate 3 | CortenForge housing self-gravity + uniform (`-3αΓ`) and asymmetric thermal-gradient CTE drift + vertical `1g` spring `dE/dT` drift | done 2026-12-22 |
+| Variations | 4 pluggable architectures (`linear`, `gas`, `crossed_bar`, `rag`) on unified `GradiometerVariant` scorecard | done 2026-12-22 |
+| Gate 4 + Mission | Constrained joint optimizer (`<= 12 kg`, `f0 >= 0.30 Hz`, `SF >= 3`), 3D full-tensor LM tunnel/void inversion, STL export | done 2026-12-22 |
 
-## What step 1 changed
+## Key Physics Findings (all numbers from `cargo run`, 2026-12-22, 38/38 checks passing)
 
-All numbers are from `cargo run`, 2026-12-22, for the study's middle device (100 mg masses, 0.5 m
-apart, Q 10,000).
+1. **Static vertical springs hit a $1g$ thermoelastic wall (`linear` & `gas`):**
+   Supporting Earth's $g_0$ creates a $g_0/B \approx 2\times 10^{10}\text{ E}$ internal bias. Even a
+   $2\text{ mK}$ temperature gradient across two vertical springs drives **2,252 E** drift in silicon
+   (`linear_10hz`) and **863 E** even in Ni-Span-C Elinvar (`gas_elinvar`). Additionally, GAS
+   dilutes structural $Q$ by $\eta$ ($Q_{\text{eff}} = Q_{\text{mat}}/\eta$, Cella et al. 2005).
+2. **Monolithic Crossed-Bar Torsion (`crossed_bar_ft`) eliminates both $1g$ sag and $1g$ drift:**
+   Gravity loads the stiff vertical ribbon axis ($0.002\text{ mm}$ axial sag), while orthogonal bars
+   sense gradients in the scissors mode—mechanically rejecting linear accel (to $1.3\times 10^{-17}$
+   when balanced) and common angular accel. Under a 12 kg / 0.30 Hz portable constraint, Gate 4
+   optimization reaches **0.0082 E** (quiet, 60 s dwell), **0.146 E** (urban, baseline head), and
+   **0.004 E** (fixed portal, heavy head).
+3. **Rotating Accelerometer (`rag_ftg`) wins high-drift / mobile regimes:**
+   $2\omega$ lock-in demodulation eliminates DC spring drift ($0.000\text{ E}$ drift), yielding
+   **0.116 E** (quiet), **0.139 E** (urban), and **4.53 E** (mobile rover with FOG gimbal -> 7.5 m
+   5σ tunnel detection depth).
+4. **2D tunnels are 2–7× stronger than the Step 1 sphere proxy:**
+   A 2 m diameter horizontal tunnel in 2500 kg/m³ rock gives **116.5 E @ 3 m**, **41.9 E @ 5 m**,
+   **10.48 E @ 10 m** (exact infinite-cylinder model).
 
-1. **The springs must be far softer than the study's 1000 Hz.** At 1000 Hz a 10 E signal moves the
-   masses 1.3e-16 m, less than a tenth of the width of a proton. At 10 Hz it is 1.3e-12 m, 10,000
-   times more, and heat hides less too (0.29 E after 100 s, not 2.85). The price: the mass sags
-   2.5 mm under its own weight at 10 Hz, and 28 mm at 3 Hz. This holds Q at 10,000 throughout,
-   which soft springs have yet to earn.
-   Still to look up: the smallest movement a real room-temperature readout can see.
-2. **Heat hides 1.4 times more than the study says**: 2.85 E after 100 s, not 2.0. The two masses
-   jiggle independently, so their difference is noisier than either one.
-3. **The instrument's own gravity may be easier than feared.** The study's ~1000 E is a lump on one
-   side (a 200 g steel block 3 cm away gives 846 E). A closed can around the mass mostly cancels
-   itself: 39 E in the middle of a 60 x 40 mm can, 0.1 E in a 60 x 60 mm one. That is one point
-   in an empty can; a real mass has a size, and springs and electronics around it.
+## Next Engineering Deep Dives
 
-So the spring stiffness should be settled before Gate 1, because it sets the shape of the parts
-that have to match.
+- **Nonlinear FEM flexure verification (`cortenforge::sim`):** Cross-check analytical ribbon torsion
+  & GAS blade buckling stiffness/modes directly against CortenForge `sim-soft` FEM meshes.
+- **Clutter-robust multi-target inversion:** Jointly invert target void + unknown operator/vehicle/terrain
+  clutter using full-tensor spatial gradients.
+- **Closed-loop electrostatic rebalance & calibration mass sequence:** Model servo dynamics and
+  field self-calibration to verify the assumed `1e-3` active trim factor in hardware.

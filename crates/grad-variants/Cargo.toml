@@ -1,0 +1,13 @@
+[package]
+name = "grad-variants"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pluggable gravity gradiometer architectures built on grad-core and CortenForge"
+publish = false
+
+[dependencies]
+cortenforge.workspace = true
+nalgebra.workspace = true
+serde.workspace = true
+grad-core.workspace = true

@@ -1,0 +1,444 @@
+//! Core physics checks against exact analytical answers.
+//! Every physics module in `grad-core` must pass here before variants or mission code build on it.
+
+use std::f64::consts::PI;
+
+use cortenforge::cf_design::mechanism::mass::mass_properties;
+use cortenforge::cf_design::{ParamStore, Solid};
+use nalgebra::{Matrix3, Point3, Unit, UnitQuaternion, Vector3};
+
+use crate::exact;
+use crate::gravity::{EOTVOS, K_B, Lumps, MM, Pull, point_mass};
+use crate::materials::AL_6061;
+use crate::noise::{DampingModel, ROOM_TEMP_K, boxcar_rms, linear_thermal_accel_asd};
+use crate::self_gravity::{analyze_lumps, scale_lumps_constant_mass};
+use crate::tolerance::Rng;
+
+/// One physics verification check: actual error vs allowed limit.
+#[derive(Debug, Clone)]
+pub struct Check {
+    pub what: &'static str,
+    pub off: f64,
+    pub limit: f64,
+}
+
+impl Check {
+    #[must_use]
+    pub fn passes(&self) -> bool {
+        self.off <= self.limit // false for NaN
+    }
+}
+
+const STEEL: f64 = 7850.0;
+
+fn apart(a: &Matrix3<f64>, b: &Matrix3<f64>) -> f64 {
+    (a - b).norm() / b.norm()
+}
+
+fn worst(errors: impl IntoIterator<Item = f64>) -> f64 {
+    errors
+        .into_iter()
+        .fold(0.0, |a, b| if a.is_nan() || a > b { a } else { b })
+}
+
+fn around() -> [Point3<f64>; 4] {
+    [
+        Point3::new(3.0, -4.0, 41.0),
+        Point3::new(37.0, 11.0, -23.0),
+        Point3::new(-29.0, 31.0, 7.0),
+        Point3::new(5.0, -62.0, -17.0),
+    ]
+}
+
+fn stepped(pull: impl Fn(&Point3<f64>) -> Pull, p: &Point3<f64>) -> Matrix3<f64> {
+    let h = 1e-2; // mm
+    Matrix3::from_columns(
+        &[Vector3::x(), Vector3::y(), Vector3::z()]
+            .map(|axis| (pull(&(p + axis * h)).g - pull(&(p - axis * h)).g) / (2.0 * h * 1e-3)),
+    )
+}
+
+fn box_formula() -> Vec<Check> {
+    let (centre, half) = (Point3::new(2.0, -1.0, 3.0), Vector3::new(9.0, 14.0, 11.0));
+    let at = |p: &Point3<f64>| exact::cuboid(&centre, &half, STEEL, p);
+    let mass = 8.0 * half.product() * 1e-9 * STEEL;
+    let far = Point3::new(700.0, -900.0, 1100.0);
+    let point = point_mass(&centre, mass, &far);
+    vec![
+        Check {
+            what: "box formula vs point, 1.6 m away: pull",
+            off: (at(&far).g - point.g).norm() / point.g.norm(),
+            limit: 1e-3,
+        },
+        Check {
+            what: "box formula vs point, 1.6 m away: gradient",
+            off: apart(&at(&far).gamma, &point.gamma),
+            limit: 1e-3,
+        },
+        Check {
+            what: "box formula: gradient vs stepped pull",
+            off: worst(
+                around()
+                    .iter()
+                    .map(|p| apart(&stepped(at, p), &at(p).gamma)),
+            ),
+            limit: 1e-6,
+        },
+        Check {
+            what: "box formula: traceless in empty space",
+            off: worst(around().iter().map(|p| {
+                let gamma = at(p).gamma;
+                gamma.trace().abs() / gamma.norm()
+            })),
+            limit: 1e-12,
+        },
+    ]
+}
+
+fn cylinder_and_tunnel() -> Vec<Check> {
+    let axis = Unit::new_normalize(Vector3::new(0.2, 0.9, -0.1));
+    let origin = Point3::new(0.0, 0.0, -5000.0); // 5 m deep tunnel
+    let r_mm = 1000.0; // 1 m radius
+    let rho = -2500.0;
+    let pts = [
+        Point3::new(0.0, 0.0, 0.0),
+        Point3::new(2500.0, 1000.0, 500.0),
+        Point3::new(-3100.0, -700.0, 1200.0),
+    ];
+    let inf_at = |p: &Point3<f64>| exact::infinite_cylinder(&origin, &axis, r_mm, rho, p);
+    let seg_at =
+        |p: &Point3<f64>| exact::tunnel_segment(&origin, &axis, r_mm, 12_000.0, rho, p);
+    let long_seg =
+        |p: &Point3<f64>| exact::tunnel_segment(&origin, &axis, r_mm, 2_000_000.0, rho, p);
+    let short_seg = exact::tunnel_segment(&origin, &axis, r_mm, 50.0, rho, &Point3::origin());
+    let short_mass = PI * (r_mm * MM).powi(2) * (100.0 * MM) * rho;
+    let short_pt = point_mass(&origin, short_mass, &Point3::origin());
+
+    vec![
+        Check {
+            what: "infinite tunnel: gradient vs stepped pull",
+            off: worst(pts.iter().map(|p| apart(&stepped(inf_at, p), &inf_at(p).gamma))),
+            limit: 1e-6,
+        },
+        Check {
+            what: "infinite tunnel: traceless in empty space",
+            off: worst(pts.iter().map(|p| {
+                let g = inf_at(p).gamma;
+                g.trace().abs() / g.norm()
+            })),
+            limit: 1e-12,
+        },
+        Check {
+            what: "finite tunnel segment: gradient vs stepped pull",
+            off: worst(pts.iter().map(|p| apart(&stepped(seg_at, p), &seg_at(p).gamma))),
+            limit: 1e-6,
+        },
+        Check {
+            what: "finite tunnel segment: long limit -> infinite tunnel",
+            off: apart(&long_seg(&pts[0]).gamma, &inf_at(&pts[0]).gamma),
+            limit: 1e-4,
+        },
+        Check {
+            what: "finite tunnel segment: short limit -> point mass",
+            off: apart(&short_seg.gamma, &short_pt.gamma),
+            limit: 1e-3,
+        },
+    ]
+}
+
+fn ball() -> Vec<Check> {
+    let centre = Point3::new(1.3, -0.7, 2.1);
+    let solid = Solid::sphere(15.0).translate(centre.coords);
+    let off = |cell: f64| {
+        let lumps = Lumps::new(&solid, STEEL, cell);
+        worst(around().iter().map(|p| {
+            apart(
+                &lumps.pull(p).gamma,
+                &exact::ball(&centre, 15.0, STEEL, p).gamma,
+            )
+        }))
+    };
+    let (coarse, fine) = (off(2.0), off(0.5));
+    vec![
+        Check {
+            what: "steel ball, 0.5 mm cubes vs exact",
+            off: fine,
+            limit: 1e-3,
+        },
+        Check {
+            what: "steel ball, error reduction at 4x finer cubes",
+            off: fine / coarse,
+            limit: 0.125,
+        },
+    ]
+}
+
+fn tilted_box() -> Vec<Check> {
+    let half = Vector3::new(9.0, 14.0, 11.0);
+    let turn = UnitQuaternion::from_euler_angles(0.3, -0.5, 0.9);
+    let lumps = Lumps::new(&Solid::cuboid(half).rotate(turn), STEEL, 0.5);
+    let off = worst(around().iter().map(|p| {
+        let own = exact::cuboid(
+            &Point3::origin(),
+            &half,
+            STEEL,
+            &turn.inverse_transform_point(p),
+        );
+        let r = turn.to_rotation_matrix().into_inner();
+        apart(&lumps.pull(p).gamma, &(r * own.gamma * r.transpose()))
+    }));
+    vec![Check {
+        what: "tilted steel box, 0.5 mm cubes vs exact",
+        off,
+        limit: 2e-3,
+    }]
+}
+
+fn hollow_ball() -> Vec<Check> {
+    let shell = Solid::sphere(30.0).subtract(Solid::sphere(26.0));
+    let lumps = Lumps::new(&shell, STEEL, 0.5);
+    let inside = Point3::new(6.0, -4.0, 9.0);
+    let half = Lumps {
+        cell: lumps.cell,
+        lumps: lumps
+            .lumps
+            .iter()
+            .filter(|(at, _)| at.z > 0.0)
+            .copied()
+            .collect(),
+    };
+    vec![Check {
+        what: "hollow ball interior: residual gradient vs half-wall",
+        off: lumps.pull(&inside).gamma.norm() / half.pull(&inside).gamma.norm(),
+        limit: 2e-3,
+    }]
+}
+
+fn mass_and_inertia() -> Vec<Check> {
+    let solid = Solid::cylinder(12.0, 20.0).subtract(Solid::sphere(9.0));
+    let rod = PI * 12e-3f64.powi(2) * 40e-3 * STEEL;
+    let expected = rod - exact::ball_mass(9.0, STEEL);
+    let ours = Lumps::new(&solid, STEEL, 0.5).mass();
+    let theirs = mass_properties(&solid, STEEL, 0.5)
+        .expect("a finite solid")
+        .mass;
+
+    let shell = Lumps::new(&Solid::sphere(20.0).shell(2.0), STEEL, 0.5).mass();
+    let both_sides = exact::ball_mass(22.0, STEEL) - exact::ball_mass(18.0, STEEL);
+
+    // Check dumbbell gravitational torque against exact Eötvös formula τ_z = I_zz * Γ_xy
+    // using a real CortenForge Solid (two spheres along X connected by thin rod).
+    let dumbbell = Solid::sphere(10.0)
+        .translate(Vector3::new(40.0, 0.0, 0.0))
+        .union(Solid::sphere(10.0).translate(Vector3::new(-40.0, 0.0, 0.0)));
+    let db_lumps = Lumps::new(&dumbbell, STEEL, 0.5);
+    let izz = db_lumps.inertia_about(&Point3::origin())[(2, 2)];
+    let gamma_xy = 50.0 * EOTVOS;
+    let gamma_xx_yy = 30.0 * EOTVOS;
+    let tau = db_lumps.torque_about(&Point3::origin(), |p| {
+        let r = p.coords * MM;
+        Vector3::new(
+            gamma_xx_yy * r.x + gamma_xy * r.y,
+            gamma_xy * r.x - gamma_xx_yy * r.y,
+            0.0,
+        )
+    });
+    // Exact Eötvös torque on a body symmetric about X, Y, Z axes: τ_z = (I_yy - I_xx) * Γ_xy
+    // (For a slender bar along X, I_yy ≈ I_zz and I_xx << I_yy; exact formula uses I_yy - I_xx!)
+    let inertia = db_lumps.inertia_about(&Point3::origin());
+    let exact_tau_z = (inertia[(1, 1)] - inertia[(0, 0)]) * gamma_xy;
+
+    vec![
+        Check {
+            what: "mass of hollowed rod vs exact",
+            off: (ours / expected - 1.0).abs(),
+            limit: 1e-3,
+        },
+        Check {
+            what: "mass of hollowed rod vs CortenForge",
+            off: (ours / theirs - 1.0).abs(),
+            limit: 1e-3,
+        },
+        Check {
+            what: "shell(2) is 4 mm thick: mass",
+            off: (shell / both_sides - 1.0).abs(),
+            limit: 1e-3,
+        },
+        Check {
+            what: "CortenForge dumbbell torque vs exact Eotvos (I_yy-I_xx)Γ_xy",
+            off: ((tau.z - exact_tau_z) / exact_tau_z).abs(),
+            limit: 1e-3,
+        },
+        Check {
+            what: "CortenForge dumbbell I_zz vs exact parallel-axis",
+            off: (izz / (2.0 * exact::ball_mass(10.0, STEEL) * (0.04f64.powi(2) + 0.4 * 0.010f64.powi(2))) - 1.0).abs(),
+            limit: 2e-3,
+        },
+    ]
+}
+
+fn growing_and_cte() -> Vec<Check> {
+    let store = ParamStore::new();
+    let growing_ball = Solid::sphere_p(store.add("radius", 15.0));
+    let rate = Lumps::per_mm_of(&growing_ball, STEEL, 0.5, "radius");
+    let exactly = worst(around().iter().map(|p| {
+        let expected = exact::ball(&Point3::origin(), 15.0, STEEL, p).gamma * (3.0 / 15.0);
+        apart(&rate.pull(p).gamma, &expected)
+    }));
+
+    let walls = ParamStore::new();
+    let can = Solid::cylinder(30.0, 25.0).shell_p(walls.add("half_wall", 2.0));
+    let inside = Point3::new(2.0, -3.0, 5.0);
+    let rate_can = Lumps::per_mm_of(&can, STEEL, 0.5, "half_wall")
+        .pull(&inside)
+        .gamma;
+    let at_wall = |wall: f64| {
+        can.set_param("half_wall", wall);
+        Lumps::new(&can, STEEL, 0.5).pull(&inside).gamma
+    };
+    let step = 1e-4;
+    let rebuilt = (at_wall(2.0 + step) - at_wall(2.0 - step)) / (2.0 * step);
+
+    // Self-gravity uniform CTE scaling theorem: ∂Γ/∂T = -3 α Γ at constant mass.
+    let can_solid = Solid::cylinder(33.0, 23.0).subtract(Solid::cylinder(30.0, 20.0));
+    let can_lumps = Lumps::new(&can_solid, AL_6061.density, 1.0);
+    let report = analyze_lumps(&can_lumps, AL_6061.cte, &Point3::origin(), &Vector3::x());
+    let dt = 10.0;
+    let g_plus = scale_lumps_constant_mass(&can_lumps, &Point3::origin(), 1.0 + AL_6061.cte * dt)
+        .pull(&Point3::origin())
+        .eotvos();
+    let g_minus = scale_lumps_constant_mass(&can_lumps, &Point3::origin(), 1.0 - AL_6061.cte * dt)
+        .pull(&Point3::origin())
+        .eotvos();
+    let fd_rate = (g_plus - g_minus).norm() / (2.0 * dt);
+
+    vec![
+        Check {
+            what: "growing ball: change per mm vs exact",
+            off: exactly,
+            limit: 5e-3,
+        },
+        Check {
+            what: "thicker can: change per mm vs rebuilding",
+            off: apart(&rate_can, &rebuilt),
+            limit: 1e-3,
+        },
+        Check {
+            what: "self-gravity uniform CTE scaling vs -3 alpha Gamma",
+            off: (report.uniform_drift_e_per_k / fd_rate - 1.0).abs(),
+            limit: 1e-4,
+        },
+    ]
+}
+
+fn noise_and_rng() -> Vec<Check> {
+    // 1. Viscous thermal noise matches Step 1 closed form.
+    let asd_v = linear_thermal_accel_asd(100e-6, 1000.0, 1e4, ROOM_TEMP_K, 0.01, DampingModel::Viscous);
+    let exact_v = (4.0 * K_B * ROOM_TEMP_K * 2.0 * PI * 1000.0 / (100e-6 * 1e4)).sqrt();
+
+    // 2. Structural damping equals viscous at f = f0, and scales by sqrt(f0/f) below resonance.
+    let asd_s_f0 = linear_thermal_accel_asd(100e-6, 10.0, 1e4, ROOM_TEMP_K, 10.0, DampingModel::Structural);
+    let asd_v_10 = linear_thermal_accel_asd(100e-6, 10.0, 1e4, ROOM_TEMP_K, 10.0, DampingModel::Viscous);
+    let asd_s_low = linear_thermal_accel_asd(100e-6, 10.0, 1e4, ROOM_TEMP_K, 0.1, DampingModel::Structural);
+
+    // 3. White-noise boxcar integration:
+    //    - Baseband boxcar over T: exact σ = ASD / sqrt(2 T)
+    //    - Lock-in demodulated at f_mod >> 1/T: exact σ = ASD / sqrt(T)
+    let white = 3.5;
+    let t = 50.0;
+    let rms_dc = boxcar_rms(|_| white, t, None);
+    let rms_mod = boxcar_rms(|_| white, t, Some(2.0));
+
+    // 4. Seeded normal RNG mean ≈ 0, std ≈ 1 over 50,000 samples.
+    let mut rng = Rng::seeded(0xC047_E4F0_6E00_0001);
+    let n = 50_000;
+    let mut sum = 0.0;
+    let mut sum2 = 0.0;
+    for _ in 0..n {
+        let z = rng.normal();
+        sum += z;
+        sum2 += z * z;
+    }
+    let mean = sum / n as f64;
+    let std = (sum2 / n as f64 - mean * mean).sqrt();
+
+    vec![
+        Check {
+            what: "viscous thermal ASD vs closed form",
+            off: (asd_v / exact_v - 1.0).abs(),
+            limit: 1e-12,
+        },
+        Check {
+            what: "structural thermal ASD at f=f0 equals viscous",
+            off: (asd_s_f0 / asd_v_10 - 1.0).abs(),
+            limit: 1e-12,
+        },
+        Check {
+            what: "structural thermal ASD scales as sqrt(f0/f)",
+            off: ((asd_s_low / asd_s_f0) / 10.0 - 1.0).abs(),
+            limit: 1e-12,
+        },
+        Check {
+            what: "white-noise baseband boxcar RMS vs ASD/sqrt(2T)",
+            off: (rms_dc / (white / (2.0 * t).sqrt()) - 1.0).abs(),
+            limit: 2e-2,
+        },
+        Check {
+            what: "white-noise lock-in demod RMS vs ASD/sqrt(T)",
+            off: (rms_mod / (white / t.sqrt()) - 1.0).abs(),
+            limit: 2e-2,
+        },
+        Check {
+            what: "seeded normal RNG mean & unit variance (50k samples)",
+            off: mean.abs().max((std - 1.0).abs()),
+            limit: 2e-2,
+        },
+    ]
+}
+
+/// Run every core physics verification check in parallel.
+#[must_use]
+pub fn all() -> Vec<Check> {
+    let groups: [fn() -> Vec<Check>; 8] = [
+        box_formula,
+        cylinder_and_tunnel,
+        ball,
+        tilted_box,
+        hollow_ball,
+        mass_and_inertia,
+        growing_and_cte,
+        noise_and_rng,
+    ];
+    std::thread::scope(|scope| {
+        let running = groups.map(|g| scope.spawn(g));
+        running
+            .into_iter()
+            .flat_map(|h| h.join().expect("core physics check panicked"))
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn core_physics_matches_known_answers() {
+        let failed: Vec<_> = super::all()
+            .into_iter()
+            .filter(|c| !c.passes())
+            .collect();
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    #[test]
+    #[should_panic(expected = "too close")]
+    fn point_inside_material_is_refused() {
+        let ball = cortenforge::cf_design::Solid::sphere(15.0);
+        let _ = crate::gravity::Lumps::new(&ball, 7850.0, 1.0)
+            .pull(&nalgebra::Point3::new(0.0, 0.0, 15.0));
+    }
+
+    #[test]
+    fn exact_g_codata_sanity() {
+        assert!((crate::gravity::G - 6.674_30e-11).abs() < 1e-17);
+    }
+}

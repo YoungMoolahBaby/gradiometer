@@ -1,0 +1,402 @@
+//! Variation 1: Monolithic Crossed-Bar / Torsion Scissors Gradiometer (Eötvös / UWA VK-1 class).
+//!
+//! Two rigid orthogonal dumbbells suspended on a shared central high-Q monolithic flexure ribbon
+//! (fused silica or single-crystal silicon). Gravity loads the stiff vertical axis (sub-µm sag),
+//! while the soft torsional axis senses horizontal gravity gradients (`Γ_xy` and `(Γ_xx-Γ_yy)/2`)
+//! in the scissors (differential) mode—intrinsically rejecting both linear AND angular vibration.
+//!
+//! Supports single-axis horizontal scissors or a 3-axis triaxial full-tensor stack.
+
+use std::f64::consts::PI;
+
+use cortenforge::cf_design::Solid;
+use nalgebra::{Point3, Vector3};
+use serde::{Deserialize, Serialize};
+
+use grad_core::environment::Environment;
+use grad_core::gravity::{EOTVOS, G0, MM};
+use grad_core::materials::{FUSED_SILICA, INVAR_36, Material, TUNGSTEN};
+use grad_core::noise::{DampingModel, ReadoutModel, boxcar_rms, torsional_thermal_torque_asd};
+use grad_core::self_gravity::analyze_housing;
+use grad_core::tolerance::{FabricationGrade, Rng, ToleranceStats};
+use grad_core::variant::{GradiometerVariant, NoiseBudget, Scorecard, TensorChannel};
+
+/// Design parameters for a monolithic crossed-bar scissors gradiometer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CrossedBarTorsion {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Full tip-to-tip bar length `L`, m (each tungsten end-mass sits at `±L/2`).
+    pub bar_length_m: f64,
+    /// Mass of EACH end-bob (4 end-bobs per crossed pair), kg.
+    pub end_mass_kg: f64,
+    /// Monolithic flexure ribbon height (length along torsion axis), mm.
+    pub ribbon_height_mm: f64,
+    /// Monolithic flexure ribbon width, mm.
+    pub ribbon_width_mm: f64,
+    /// Monolithic flexure ribbon thickness, mm.
+    pub ribbon_thickness_mm: f64,
+    /// True = 3 orthogonal crossed-bar pairs for full 5-component tensor; false = 1 horizontal pair.
+    pub full_tensor_3axis: bool,
+    /// Residual platform tilt from true vertical (after bubble/electronic leveling), rad.
+    pub level_tilt_rad: f64,
+    /// Ambient static background gradient bias (e.g. terrain/building ~100 E) for stiffness-drift term.
+    pub ambient_bias_e: f64,
+    pub flexure_material: Material,
+    pub mass_material: Material,
+    pub housing_material: Material,
+    pub damping: DampingModel,
+    pub readout: ReadoutModel,
+    pub fab: FabricationGrade,
+    pub voxel_mm: f64,
+}
+
+impl CrossedBarTorsion {
+    /// High-tier portable room-temp 3-axis Full-Tensor Monolithic Fused-Silica Crossed-Bar.
+    #[must_use]
+    pub fn portable_fused_silica() -> Self {
+        Self {
+            id: "crossed_bar_ft",
+            name: "Crossed-Bar Torsion (Fused Silica, 3-Axis FT)",
+            bar_length_m: 0.24,      // 240 mm bars fit cleanly in a ~300 mm portable head
+            end_mass_kg: 0.050,      // 50 g tungsten end-bobs (100 g/bar, 200 g/pair)
+            ribbon_height_mm: 28.0,  // monolithic fused-silica flexure strip
+            ribbon_width_mm: 3.0,
+            ribbon_thickness_mm: 0.080, // 80 µm fused-silica ribbon
+            full_tensor_3axis: true,
+            level_tilt_rad: 1.0e-5,  // ~2 arcsec electronic tiltmeter leveling
+            ambient_bias_e: 100.0,
+            flexure_material: FUSED_SILICA,
+            mass_material: TUNGSTEN,
+            housing_material: INVAR_36,
+            damping: DampingModel::Structural,
+            readout: ReadoutModel::OPTICAL_HOMODYNE,
+            fab: FabricationGrade::MONOLITHIC_ACTIVE_TRIM,
+            voxel_mm: 4.0,
+        }
+    }
+
+    /// Fixed-portal heavy-class Crossed-Bar (longer 0.5 m bar, 250 g tungsten bobs -> ultra-low floor).
+    #[must_use]
+    pub fn portal_heavy() -> Self {
+        Self {
+            id: "crossed_bar_portal",
+            name: "Crossed-Bar Torsion (Portal Heavy 0.5 m, 3-Axis FT)",
+            bar_length_m: 0.50,
+            end_mass_kg: 0.250,
+            ribbon_height_mm: 40.0,
+            ribbon_width_mm: 5.0,
+            ribbon_thickness_mm: 0.140,
+            full_tensor_3axis: true,
+            level_tilt_rad: 5.0e-6,
+            ambient_bias_e: 100.0,
+            flexure_material: FUSED_SILICA,
+            mass_material: TUNGSTEN,
+            housing_material: INVAR_36,
+            damping: DampingModel::Structural,
+            readout: ReadoutModel::OPTICAL_HOMODYNE,
+            fab: FabricationGrade::MONOLITHIC_ACTIVE_TRIM,
+            voxel_mm: 6.0,
+        }
+    }
+
+    /// End-bob sphere radius, mm.
+    #[must_use]
+    pub fn bob_radius_mm(&self) -> f64 {
+        (self.end_mass_kg / self.mass_material.density * 3.0 / (4.0 * PI)).cbrt() * 1e3
+    }
+
+    /// Total suspended mass of ONE dumbbell bar (2 end-bobs + lightweight silica cross-beam), kg.
+    #[must_use]
+    pub fn bar_mass_kg(&self) -> f64 {
+        let beam_vol = self.bar_length_m * 0.008 * 0.006; // 8 x 6 mm silica beam
+        let beam_mass = beam_vol * self.flexure_material.density;
+        2.0 * self.end_mass_kg + beam_mass
+    }
+
+    /// Moment of inertia `I_zz` of one dumbbell bar about the central pivot, kg·m².
+    #[must_use]
+    pub fn bar_inertia_zz(&self) -> f64 {
+        let r_arm = 0.5 * self.bar_length_m;
+        let r_bob = self.bob_radius_mm() * MM;
+        let i_bobs = 2.0 * self.end_mass_kg * (r_arm * r_arm + 0.4 * r_bob * r_bob);
+        let beam_mass = self.bar_mass_kg() - 2.0 * self.end_mass_kg;
+        let i_beam = beam_mass * self.bar_length_m.powi(2) / 12.0;
+        i_bobs + i_beam
+    }
+
+    /// Exact gravitational quadrupole factor `I_yy - I_xx` of a bar along X, kg·m².
+    #[must_use]
+    pub fn quadrupole_moment(&self) -> f64 {
+        let r_arm = 0.5 * self.bar_length_m;
+        let beam_mass = self.bar_mass_kg() - 2.0 * self.end_mass_kg;
+        // For spheres at (±r_arm, 0, 0), their self-inertia 2/5 m r_bob² cancels in I_yy - I_xx!
+        2.0 * self.end_mass_kg * r_arm * r_arm + beam_mass * self.bar_length_m.powi(2) / 12.0
+    }
+
+    /// Torsional spring constant `κ` of a rectangular suspension ribbon (Roark elastic + gravity tension),
+    /// in N·m/rad.
+    #[must_use]
+    pub fn torsional_stiffness(&self) -> f64 {
+        let g_shear = self.flexure_material.shear_modulus();
+        let w = self.ribbon_width_mm * MM;
+        let t = self.ribbon_thickness_mm * MM;
+        let h = self.ribbon_height_mm * MM;
+        // Roark rectangular strip torsion factor (for w/t >= 5: 1/3 - 0.21 t/w)
+        let shape = (1.0 / 3.0) - 0.21 * (t / w) * (1.0 - (t / w).powi(4) / 12.0);
+        let k_elastic = g_shear * w * t.powi(3) * shape / h;
+        // Gravity-tension stiffening of a suspended ribbon: M g w² / (12 h)
+        let k_gravity = self.bar_mass_kg() * G0 * w * w / (12.0 * h);
+        k_elastic + k_gravity
+    }
+
+    /// Torsional resonant frequency `f_0`, Hz.
+    #[must_use]
+    pub fn resonant_freq_hz(&self) -> f64 {
+        (self.torsional_stiffness() / self.bar_inertia_zz()).sqrt() / (2.0 * PI)
+    }
+
+    /// Gravitational-dilution Q enhancement: energy stored in lossless gravity tension (`k_gravity`)
+    /// has zero dissipation, boosting effective Q by `(k_elastic + k_gravity) / k_elastic` (Saulson 1990)!
+    #[must_use]
+    pub fn effective_q(&self) -> f64 {
+        let g_shear = self.flexure_material.shear_modulus();
+        let w = self.ribbon_width_mm * MM;
+        let t = self.ribbon_thickness_mm * MM;
+        let h = self.ribbon_height_mm * MM;
+        let shape = (1.0 / 3.0) - 0.21 * (t / w) * (1.0 - (t / w).powi(4) / 12.0);
+        let k_elastic = g_shear * w * t.powi(3) * shape / h;
+        let dilution = self.torsional_stiffness() / k_elastic;
+        self.flexure_material.q_factor() * dilution
+    }
+
+    /// Axial vertical sag of the suspension ribbon under 1g, mm (stiff axis -> sub-micron!).
+    #[must_use]
+    pub fn axial_sag_mm(&self) -> f64 {
+        let area = (self.ribbon_width_mm * MM) * (self.ribbon_thickness_mm * MM);
+        let h = self.ribbon_height_mm * MM;
+        (self.bar_mass_kg() * G0 * h / (self.flexure_material.youngs_modulus * area)) * 1e3
+    }
+
+    /// Axial tensile safety factor on the suspension ribbon under 1g.
+    #[must_use]
+    pub fn stress_safety_factor(&self) -> f64 {
+        let area = (self.ribbon_width_mm * MM) * (self.ribbon_thickness_mm * MM);
+        let sigma = self.bar_mass_kg() * G0 / area;
+        self.flexure_material.design_stress / sigma.max(1.0)
+    }
+
+    /// Symmetric Invar-36 cylindrical enclosure around the crossed-bar pair (mm).
+    #[must_use]
+    pub fn housing_solid(&self) -> Solid {
+        let r_in = self.bar_length_m * 500.0 + self.bob_radius_mm() + 18.0;
+        // 1:1 diameter-to-height ratio strongly cancels internal static self-gravity!
+        let h_in = r_in;
+        let wall = 4.0;
+        Solid::cylinder(r_in + wall, h_in + wall).subtract(Solid::cylinder(r_in, h_in))
+    }
+
+    /// CortenForge 3D Solid of ONE dumbbell bar (for torque/inertia verification & CAD export).
+    #[must_use]
+    pub fn single_bar_solid(&self) -> Solid {
+        let r_arm = self.bar_length_m * 500.0;
+        let r_bob = self.bob_radius_mm();
+        let bob_p = Solid::sphere(r_bob).translate(Vector3::new(r_arm, 0.0, 0.0));
+        let bob_m = Solid::sphere(r_bob).translate(Vector3::new(-r_arm, 0.0, 0.0));
+        let beam = Solid::cuboid(Vector3::new(r_arm, 4.0, 3.0));
+        bob_p.union(bob_m).union(beam)
+    }
+
+    fn run_tolerance_mc(&self, samples: usize) -> (ToleranceStats, ToleranceStats) {
+        let mut rng = Rng::seeded(0xC205_5BA2_0000_0002);
+        let r_arm_mm = self.bar_length_m * 500.0;
+        let m_bar = self.bar_mass_kg();
+        let q_mom = self.quadrupole_moment();
+        let t_mm = self.ribbon_thickness_mm;
+        let w_mm = self.ribbon_width_mm;
+        let h_mm = self.ribbon_height_mm;
+
+        let mut lin_eq_mismatches = Vec::with_capacity(samples);
+        let mut ang_mismatches = Vec::with_capacity(samples);
+
+        for _ in 0..samples {
+            // Linear acceleration coupling: COM offset δr_cm from machining tolerances -> τ = M a δr_cm
+            // Equivalent dimensionless linear-rejection inverse: ε_lin = (M δr_cm L) / Q_mom
+            // (expressed relative to 1/L baseline so `a_vib * ε_lin / L` gives exact fake gradient!)
+            let dr_cm_m = (rng.normal() * self.fab.dim_sigma_mm * 2f64.sqrt() * MM).abs()
+                * self.fab.trim_factor;
+            let eps_lin = (m_bar * dr_cm_m * self.bar_length_m) / q_mom;
+
+            // Angular acceleration rejection in scissors mode: depends on matching ω0² between bar 1 & bar 2
+            let rel_w2 = |rng: &mut Rng| -> f64 {
+                let dt = (rng.normal() * self.fab.dim_sigma_mm) / t_mm;
+                let dw = (rng.normal() * self.fab.dim_sigma_mm) / w_mm;
+                let dh = (rng.normal() * self.fab.dim_sigma_mm) / h_mm;
+                let de = rng.normal() * self.fab.modulus_mismatch_sigma;
+                let dl = (rng.normal() * self.fab.dim_sigma_mm) / r_arm_mm;
+                let dk = de + dw + 3.0 * dt - dh;
+                let di = 2.0 * dl;
+                1.0 + dk - di
+            };
+            let w1 = rel_w2(&mut rng);
+            let w2 = rel_w2(&mut rng);
+            let eps_ang = 0.5 * ((w1 - w2) / (0.5 * (w1 + w2))).abs() * self.fab.trim_factor;
+
+            lin_eq_mismatches.push(eps_lin);
+            ang_mismatches.push(eps_ang);
+        }
+
+        (
+            ToleranceStats::from_abs_samples(lin_eq_mismatches),
+            ToleranceStats::from_abs_samples(ang_mismatches),
+        )
+    }
+}
+
+impl GradiometerVariant for CrossedBarTorsion {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn channel(&self) -> TensorChannel {
+        if self.full_tensor_3axis {
+            TensorChannel::FullTensor
+        } else {
+            TensorChannel::HorizontalDifferential
+        }
+    }
+
+    fn build_solid(&self) -> Solid {
+        let bar_x = self.single_bar_solid();
+        let rot90 = nalgebra::UnitQuaternion::from_axis_angle(&Vector3::z_axis(), PI / 2.0);
+        let bar_y = self
+            .single_bar_solid()
+            .rotate(rot90)
+            .translate(Vector3::new(0.0, 0.0, 12.0));
+        let ribbon = Solid::cuboid(Vector3::new(
+            self.ribbon_width_mm * 0.5,
+            (self.ribbon_thickness_mm * 0.5).max(0.25), // visible CAD min thickness
+            self.ribbon_height_mm * 0.5,
+        ));
+        bar_x.union(bar_y).union(ribbon).union(self.housing_solid())
+    }
+
+    fn evaluate(&self, env: &Environment, dwell_s: f64, mc_samples: usize) -> Scorecard {
+        let f0 = self.resonant_freq_hz();
+        let omega0 = 2.0 * PI * f0;
+        let q = self.effective_q();
+        let izz = self.bar_inertia_zz();
+        let q_mom = self.quadrupole_moment();
+        let sag_mm = self.axial_sag_mm();
+        let sf = self.stress_safety_factor();
+
+        // Scissors tip differential displacement for 10 E:
+        // Each bar rotates by ± (Q_mom / I_zz) * Γ / ω0²; differential tip motion = L * (Q_mom/I_zz) * Γ / ω0²
+        let quad_ratio = q_mom / izz;
+        let disp_10e_m = self.bar_length_m * quad_ratio * (10.0 * EOTVOS) / (omega0 * omega0);
+
+        // Thermal floor (two independent bars averaged -> 1 / sqrt(2))
+        let thermal_e = boxcar_rms(
+            |f| {
+                let tau_asd =
+                    torsional_thermal_torque_asd(izz, f0, q, env.temp_k, f, self.damping);
+                (tau_asd / (2f64.sqrt() * q_mom)) / EOTVOS
+            },
+            dwell_s,
+            None,
+        );
+
+        // Readout floor (optical readout of differential tip gap at radius L/2):
+        // δΓ_read = (ω0² / (quad_ratio * L)) * δx_read
+        let readout_e = boxcar_rms(
+            |f| {
+                let a_eq = self.readout.equiv_accel_asd(f0, f);
+                (a_eq / (quad_ratio * self.bar_length_m)) / EOTVOS
+            },
+            dwell_s,
+            None,
+        );
+
+        // Tolerance Monte Carlo (Gate 1)
+        let (lin_tol, ang_tol) = self.run_tolerance_mc(mc_samples);
+        let linear_vib_e = boxcar_rms(
+            |_| env.linear_vib_asd * lin_tol.p95_mismatch / (self.bar_length_m * EOTVOS),
+            dwell_s,
+            None,
+        );
+        let angular_vib_e = boxcar_rms(
+            |_| env.angular_accel_asd * ang_tol.p95_mismatch / EOTVOS,
+            dwell_s,
+            None,
+        );
+
+        // Self-gravity + thermal drift (Gate 3)
+        let sg = analyze_housing(
+            &self.housing_solid(),
+            &self.housing_material,
+            self.voxel_mm,
+            &Point3::origin(),
+            &Vector3::x(),
+        );
+        let sg_drift_e = sg.drift_e(env.delta_temp_k, env.grad_temp_k);
+
+        // No 1g loading on torsion axis! Residual thermal drift comes from:
+        // 1. Flexure dE/dT acting on static ambient gradient bias (~100 E)
+        let beta_k = self.flexure_material.tc_modulus.abs();
+        let stiffness_drift_e = self.ambient_bias_e * beta_k * env.grad_temp_k;
+        // 2. Asymmetric bar expansion shifting COM coupled to residual platform tilt * g0
+        let dr_th = self.flexure_material.cte * (0.5 * self.bar_length_m) * env.grad_temp_k;
+        let tilt_com_drift_e =
+            (self.bar_mass_kg() * G0 * self.level_tilt_rad * dr_th / q_mom) / EOTVOS;
+
+        let thermal_drift_e = (sg_drift_e.powi(2)
+            + stiffness_drift_e.powi(2)
+            + tilt_com_drift_e.powi(2))
+        .sqrt();
+        let centrifugal_e = env.centrifugal_residual_e();
+
+        let noise = NoiseBudget::from_terms(
+            thermal_e,
+            readout_e,
+            linear_vib_e,
+            angular_vib_e,
+            centrifugal_e,
+            thermal_drift_e,
+            0.0,
+        );
+
+        let pairs = if self.full_tensor_3axis { 3.0 } else { 1.0 };
+        let mut warnings = Vec::new();
+        if sf < 2.0 {
+            warnings.push(format!("ribbon tension margin low (SF={sf:.2})"));
+        }
+        if f0 < 0.05 {
+            warnings.push(format!("ultra-low f0 ({f0:.3} Hz) slow settling"));
+        }
+
+        Scorecard {
+            variant_id: self.id.to_string(),
+            variant_name: self.name.to_string(),
+            environment_id: env.id.to_string(),
+            dwell_s,
+            channel: self.channel(),
+            f0_hz: f0,
+            q_factor: q,
+            baseline_m: self.bar_length_m,
+            active_mass_kg: pairs * 2.0 * self.bar_mass_kg(),
+            housing_mass_kg: pairs * sg.housing_mass_kg,
+            static_sag_mm: sag_mm,
+            stress_safety_factor: sf,
+            disp_10e_m,
+            linear_cmrr_p95: lin_tol.cmrr_p95,
+            angular_cmrr_p95: ang_tol.cmrr_p95,
+            self_gravity_e: sg.static_gradient_e,
+            noise,
+            warnings,
+        }
+    }
+}

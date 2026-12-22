@@ -1,32 +1,45 @@
 # gradiometer
 
-Designing a gravity gradiometer: an instrument that finds tunnels and hidden rooms by feeling how
-gravity changes from one place to the next. Modelled with
+A modular, pure-Rust engineering suite for high-tier room-temperature gravity gradiometers
+targeting security void, tunnel, hidden-room, and shielded-mass detection, modelled with
 [CortenForge](https://github.com/via-balaena/CortenForge) 0.10.0.
 
-It picks up the study [docs/studies/gradiometer](https://github.com/via-balaena/CortenForge/tree/main/docs/studies/gradiometer)
-from July 2026, which worked out whether this is possible and what to build in which order.
-
 ```
-cargo run     # the checks, then the numbers below
-cargo test
+cargo test --workspace            # 38/38 verified physics checks across all crates
+cargo run                         # checks, target signals, 4-variant x 4-env trade study, Gate 4 opt, 3D inversion
+cargo run -- --json report.json   # export machine-readable scorecard + optimization JSON
+cargo run -- --stl out_stl/       # export CortenForge Solid CAD assemblies as binary STL
 ```
 
-## So far
+## Workspace Architecture (Core + Pluggable Variations)
 
-**Step 1, the gravity model, works.** Give it any CortenForge shape and it returns the pull at a
-point, how that pull changes from place to place, and how both change when the shape does. All 13
-checks against known answers pass; the gradient of a steel ball or a tilted steel box is within
-0.06% of exact with 0.5 mm cubes.
+- **`crates/grad-core`**: Shared physics kernel—parallel `Lumps` voxel gravity & `param_gradient`,
+  exact analytical primitives (sphere, Nagy cuboid, infinite/finite 2D tunnels), cited material
+  library, viscous + structural (`1/f`, Saulson 1990) thermal noise, optical/capacitive readouts,
+  4 deployment environments, deterministic Monte Carlo CMRR/tolerance engine, CortenForge housing
+  self-gravity + CTE thermal drift, and unified `GradiometerVariant` trait.
+- **`crates/grad-variants`**: Four architectures built on `grad-core` + CortenForge `Solid` CAD:
+  1. `linear` — vertical linear spring-mass baseline (1000 Hz study nominal & 10 Hz softened)
+  2. `gas` — Geometric Anti-Spring (Ni-Span-C Elinvar, models `Q_eff = Q/η` and `1g` drift)
+  3. `crossed_bar` — Monolithic Fused-Silica Crossed-Bar Torsion Scissors (3-axis Full Tensor)
+  4. `rag` — 3-Disk Full-Tensor Rotating Accelerometer Gradiometer (`2ω` lock-in demodulation)
+- **`crates/grad-mission`**: 3D security scenes (smuggling tunnels, hidden rooms, shielded high-Z
+  contraband, operator clutter), Neyman-Pearson detection / 5σ max depth, Levenberg-Marquardt
+  5-component full-tensor 3D inversion, and Gate 4 constrained multidisciplinary optimizer.
 
-What it says, in Eötvös (E), the unit of gravity gradient:
+## Key Results (`cargo run`, 2026-12-22, 38/38 physics checks passing)
 
-| | 3 m | 5 m | 10 m |
-|---|---:|---:|---:|
-| tunnel, 2 m across | 52 | 11 | 1.4 |
-| chamber, 4 m across | 414 | 89 | 11 |
-| a person | 0.35 | 0.07 | 0.01 |
+| Variant | Quiet (60 s) | Urban (60 s) | Portal (30 s) | Mobile (10 s) | 1g Sag | Bottleneck (Quiet) |
+|---|---:|---:|---:|---:|---:|---|
+| `linear_1000hz` (study) | 3237 E | 6092 E | 1853 E | 25515 E | 0.000 mm | 1g `dE/dT` drift |
+| `linear_10hz` | 2252 E | 5629 E | 225 E | 1971 E | 2.484 mm | 1g `dE/dT` drift |
+| `gas_elinvar` | 863 E | 2158 E | 86.3 E | 5144 E | 0.276 mm | 1g `dE/dT` drift |
+| `crossed_bar_ft` (3-axis) | **0.004 E** | 0.146 E | **0.007 E** | 6.69 E | **0.002 mm** | centrif / ang_vib |
+| `crossed_bar_opt` (<=12 kg) | **0.008 E** | — | — | — | **0.002 mm** | portable constrained |
+| `rag_ftg` (3-disk 2ω) | 0.116 E | **0.139 E** | 0.164 E | **4.53 E** | 0.324 mm* | optical readout / vib |
 
-The plan, and what has changed from the study: [docs/PLAN.md](docs/PLAN.md).
+*\*`rag_ftg` sag is closed-loop-nulled `1ω` dynamic component on canted umbrella disks.*
+
+See [docs/PLAN.md](docs/PLAN.md) and [docs/CORTENFORGE.md](docs/CORTENFORGE.md).
 
 Licensed under MIT or Apache-2.0, at your option.

@@ -1,0 +1,13 @@
+[package]
+name = "grad-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared physics core for gravity gradiometer engineering (gravity, materials, noise, tolerances, self-gravity)"
+publish = false
+
+[dependencies]
+cortenforge.workspace = true
+nalgebra.workspace = true
+rayon.workspace = true
+serde.workspace = true

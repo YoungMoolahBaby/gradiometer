@@ -1,0 +1,117 @@
+//! Physics verification checks for all 4 gradiometer variations.
+
+use nalgebra::{Matrix3, Point3, Vector3};
+
+use grad_core::checks::Check;
+use grad_core::gravity::{EOTVOS, Lumps, MM};
+
+use crate::crossed_bar::CrossedBarTorsion;
+use crate::gas::GeometricAntiSpring;
+use crate::linear::LinearVertical;
+use crate::rag::RotatingAccelerometer;
+
+/// Run all variation-level physics checks.
+#[must_use]
+pub fn all() -> Vec<Check> {
+    let mut checks = Vec::new();
+
+    // 1. Crossed-bar scissors mode: verify CortenForge 3D bar torque equals exact Eötvös quadrupole
+    //    AND verify two orthogonal bars get exact opposite torques (+τ and -τ) from Γ_xy!
+    let cb = CrossedBarTorsion::portable_fused_silica();
+    let bar_x_lumps = Lumps::new(&cb.single_bar_solid(), cb.mass_material.density, 1.5);
+    let rot90 = nalgebra::UnitQuaternion::from_axis_angle(&Vector3::z_axis(), std::f64::consts::FRAC_PI_2);
+    let bar_y_lumps = Lumps::new(
+        &cb.single_bar_solid().rotate(rot90),
+        cb.mass_material.density,
+        1.5,
+    );
+    let g_xy = 40.0 * EOTVOS;
+    let field = |p: &Point3<f64>| {
+        let r = p.coords * MM;
+        Vector3::new(g_xy * r.y, g_xy * r.x, 0.0)
+    };
+    let tau_x = bar_x_lumps.torque_about(&Point3::origin(), field).z;
+    let tau_y = bar_y_lumps.torque_about(&Point3::origin(), field).z;
+    // Exact scissors symmetry: tau_x == -tau_y!
+    checks.push(Check {
+        what: "crossed-bar scissors: orthogonal bars get opposite Γ_xy torque",
+        off: ((tau_x + tau_y) / tau_x).abs(),
+        limit: 1e-3,
+    });
+    // Linear common-mode acceleration produces zero torque on balanced CortenForge bar!
+    let uniform_accel = |_: &Point3<f64>| Vector3::new(1.5, -2.3, 9.81);
+    let tau_lin = bar_x_lumps.torque_about(&Point3::origin(), uniform_accel).norm();
+    let scale_tau = bar_x_lumps.mass() * 2.3 * (0.5 * cb.bar_length_m);
+    checks.push(Check {
+        what: "crossed-bar: balanced CortenForge bar rejects linear accel",
+        off: tau_lin / scale_tau,
+        limit: 1e-12,
+    });
+
+    // 2. Geometric Anti-Spring: f0 = f_el / sqrt(η), Q_eff = Q_mat / η, sag = g0 / ω_el²
+    let gas = GeometricAntiSpring::elinvar_portable();
+    let expected_f0 = gas.bare_f_el_hz / gas.softening_eta.sqrt();
+    let expected_q = gas.flexure_material.q_factor() / gas.softening_eta;
+    checks.push(Check {
+        what: "GAS: effective f0 = f_el / sqrt(eta) and Q_eff = Q_mat / eta",
+        off: ((gas.effective_f0_hz() / expected_f0 - 1.0).abs())
+            .max((gas.effective_q() / expected_q - 1.0).abs()),
+        limit: 1e-12,
+    });
+
+    // 3. Linear vertical: 1000 Hz study nominal sag matches 9.80665 / (2π 1000)²
+    let lin = LinearVertical::study_nominal();
+    let exact_sag_mm = (9.806_65 / (2.0 * std::f64::consts::PI * 1000.0).powi(2)) * 1e3;
+    checks.push(Check {
+        what: "linear vertical: 1000 Hz static sag vs exact g0/ω0²",
+        off: (lin.sag_mm() / exact_sag_mm - 1.0).abs(),
+        limit: 1e-12,
+    });
+
+    // 4. RAG time-domain 2ω lock-in demodulation:
+    //    Must recover exact Γ_xy and (Γ_xx - Γ_yy)/2 while completely rejecting huge DC bias,
+    //    10 m/s² linear acceleration, and 5 rad/s² angular acceleration!
+    let rag = RotatingAccelerometer::ftg_precision();
+    let true_gxy = 37.5 * EOTVOS;
+    let true_gxx = 24.0 * EOTVOS;
+    let true_gyy = -62.0 * EOTVOS;
+    let gamma = Matrix3::new(
+        true_gxx, true_gxy, 11.0 * EOTVOS,
+        true_gxy, true_gyy, -7.0 * EOTVOS,
+        11.0 * EOTVOS, -7.0 * EOTVOS, -(true_gxx + true_gyy),
+    );
+    let (gxy_hat, half_diff_hat) = rag.simulate_disk_demod(
+        &gamma,
+        &Vector3::new(12.3, -8.7, 9.81), // massive linear accel
+        5.4,                              // massive angular accel
+        [0.05, -0.03, 0.11, -0.07],       // huge DC biases (10^7 E equivalent!)
+        4,
+        256,
+    );
+    let true_half_diff = 0.5 * (true_gxx - true_gyy);
+    // Dynamic range is ~12 m/s² / (37.5 E * 0.15 m) ≈ 2e9, so f64 cancellation floor is ~5e-7.
+    checks.push(Check {
+        what: "RAG 2w demod recovers Γ_xy under 10 m/s² vib + DC bias",
+        off: ((gxy_hat - true_gxy) / true_gxy).abs(),
+        limit: 1e-6,
+    });
+    checks.push(Check {
+        what: "RAG 2w demod recovers (Γ_xx-Γ_yy)/2 under 5 rad/s² ang accel",
+        off: ((half_diff_hat - true_half_diff) / true_half_diff).abs(),
+        limit: 1e-6,
+    });
+
+    checks
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn variant_physics_checks_pass() {
+        let failed: Vec<_> = super::all()
+            .into_iter()
+            .filter(|c| !c.passes())
+            .collect();
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+}
