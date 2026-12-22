@@ -13,6 +13,7 @@ use cortenforge::cf_design::Solid;
 use nalgebra::{Point3, Vector3};
 use serde::{Deserialize, Serialize};
 
+use grad_core::dissipation::{DissipationReport, analyze_crossed_bar_dissipation};
 use grad_core::environment::Environment;
 use grad_core::flexure::{RibbonSpec, SixDofModalReport, SuspensionTopology, analyze_ribbon_6dof};
 use grad_core::gravity::{EOTVOS, G0, MM};
@@ -54,6 +55,8 @@ pub struct CrossedBarTorsion {
     pub fab: FabricationGrade,
     /// First-principles electrostatic force-rebalance & stiffness-trim actuator spec (Layer 2B).
     pub actuator: ElectrostaticActuatorSpec,
+    /// Sealed vacuum chamber pressure, Pa (e.g. `1e-4 Pa` = `7.5e-7 Torr` via passive NEG getter).
+    pub chamber_pressure_pa: f64,
     pub voxel_mm: f64,
 }
 
@@ -83,6 +86,7 @@ impl CrossedBarTorsion {
             readout: ReadoutModel::OPTICAL_HOMODYNE,
             fab: FabricationGrade::MONOLITHIC_ACTIVE_TRIM,
             actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
+            chamber_pressure_pa: 1.0e-4, // 7.5e-7 Torr sealed ConFlat + passive SAES NEG getter
             voxel_mm: 4.0,
         }
     }
@@ -112,6 +116,7 @@ impl CrossedBarTorsion {
             readout: ReadoutModel::OPTICAL_HOMODYNE,
             fab: FabricationGrade::MONOLITHIC_ACTIVE_TRIM,
             actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
+            chamber_pressure_pa: 1.0e-4,
             voxel_mm: 6.0,
         }
     }
@@ -202,6 +207,28 @@ impl CrossedBarTorsion {
     #[must_use]
     pub fn effective_q(&self) -> f64 {
         self.flexure_material.q_factor() * self.modal_6dof().q_dilution
+    }
+
+    /// Full Diamond D1 dissipation analysis (structural + Lifshitz-Roukes TED + squeeze-film gas).
+    #[must_use]
+    pub fn dissipation_at(&self, temp_k: f64, pressure_pa: f64) -> DissipationReport {
+        let modal = self.modal_6dof();
+        analyze_crossed_bar_dissipation(
+            &self.flexure_material,
+            self.ribbon_width_mm,
+            self.ribbon_thickness_mm,
+            modal.warping_factor,
+            modal.q_dilution,
+            self.bar_length_m,
+            self.bob_radius_mm(),
+            self.bar_inertia_zz(),
+            modal.f_torsion_hz,
+            modal.f_soft_lower_hz,
+            self.actuator.pad_area_mm2,
+            self.actuator.gap_mm,
+            pressure_pa,
+            temp_k,
+        )
     }
 
     /// Axial vertical sag of the suspension ribbon under 1g, mm (stiff axis -> sub-micron!).
@@ -316,7 +343,8 @@ impl GradiometerVariant for CrossedBarTorsion {
         let modal = self.modal_6dof();
         let f0 = modal.f_torsion_hz;
         let omega0 = 2.0 * PI * f0;
-        let q = self.flexure_material.q_factor() * modal.q_dilution;
+        let diss = self.dissipation_at(env.temp_k, self.chamber_pressure_pa);
+        let q = diss.q_total;
         let izz = self.bar_inertia_zz();
         let q_mom = self.quadrupole_moment();
         let sag_mm = modal.axial_sag_mm;
@@ -327,11 +355,18 @@ impl GradiometerVariant for CrossedBarTorsion {
         let quad_ratio = q_mom / izz;
         let disp_10e_m = self.bar_length_m * quad_ratio * (10.0 * EOTVOS) / (omega0 * omega0);
 
-        // Thermal floor (two independent bars averaged -> 1 / sqrt(2))
+        // Thermal floor using Diamond D1 real Q_solid + viscous gas combined damping law!
+        let q_solid = 1.0 / (1.0 / diss.q_structural + 1.0 / diss.q_ted_torsion);
         let thermal_e = boxcar_rms(
             |f| {
-                let tau_asd =
-                    torsional_thermal_torque_asd(izz, f0, q, env.temp_k, f, self.damping);
+                let tau_asd = torsional_thermal_torque_asd(
+                    izz,
+                    f0,
+                    q_solid,
+                    env.temp_k,
+                    f,
+                    diss.combined_damping,
+                );
                 (tau_asd / (2f64.sqrt() * q_mom)) / EOTVOS
             },
             dwell_s,
@@ -459,6 +494,7 @@ impl GradiometerVariant for CrossedBarTorsion {
             min_parasitic_hz: Some(modal.min_parasitic_hz),
             mode_separation_ratio: Some(modal.mode_separation_ratio),
             servo: Some(servo),
+            dissipation: Some(diss),
             noise,
             warnings,
         }

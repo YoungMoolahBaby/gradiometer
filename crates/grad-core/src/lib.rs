@@ -4,6 +4,7 @@
 //! gradients reported in Eötvös (`1 E = 1e-9 / s²`).
 
 pub mod checks;
+pub mod dissipation;
 pub mod environment;
 pub mod exact;
 pub mod fem;

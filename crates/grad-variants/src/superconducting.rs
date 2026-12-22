@@ -32,6 +32,8 @@ pub const NIOBIUM_4K: Material = Material {
     cte: 1.0e-8,        // 3rd law of thermodynamics: CTE vanishes as T -> 0 (~0.01 ppm/K at 4.2 K)
     tc_modulus: 1.0e-7, // ~0.1 ppm/K at 4.2 K
     loss_angle: 1.0e-6, // Q ~ 1e6 in cryogenic vacuum
+    specific_heat: 0.25, // ~0.25 J/(kg·K) at 4.2 K (Debye T^3 law)
+    thermal_cond: 10.0,  // ~10 W/(m·K) at 4.2 K
     source: "Moody, Paik & Canavan, Rev. Sci. Instrum. 73, 3957 (2002)",
 };
 
@@ -209,6 +211,7 @@ impl GradiometerVariant for SuperconductingSgg {
             min_parasitic_hz: Some(120.0),
             mode_separation_ratio: Some(15.0),
             servo: None,
+            dissipation: None,
             noise,
             warnings: vec!["cryogenic 4.2 K He / pulse-tube (~65 kg, ~1 kW, non-backpackable)".into()],
         }

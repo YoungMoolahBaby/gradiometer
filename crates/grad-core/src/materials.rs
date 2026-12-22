@@ -24,6 +24,10 @@ pub struct Material {
     pub tc_modulus: f64,
     /// Intrinsic structural loss angle `phi = 1/Q` in moderate vacuum at room temp (flexure regime).
     pub loss_angle: f64,
+    /// Specific heat capacity `c_p`, J/(kg·K) (for Zener/Lifshitz-Roukes thermoelastic damping).
+    pub specific_heat: f64,
+    /// Thermal conductivity `κ_th`, W/(m·K).
+    pub thermal_cond: f64,
     /// Literature source note.
     pub source: &'static str,
 }
@@ -40,6 +44,12 @@ impl Material {
     pub fn q_factor(&self) -> f64 {
         1.0 / self.loss_angle
     }
+
+    /// Thermal diffusivity `χ = κ_th / (ρ c_p)`, m²/s.
+    #[must_use]
+    pub fn thermal_diffusivity(&self) -> f64 {
+        self.thermal_cond / (self.density * self.specific_heat)
+    }
 }
 
 /// Fused silica (Corning 7980 / Suprasil) — gold standard for room-temp high-Q monolithic flexures
@@ -53,6 +63,8 @@ pub const FUSED_SILICA: Material = Material {
     cte: 0.55e-6,
     tc_modulus: 1.8e-4, // +180 ppm/K (Spinner 1956 / Cagnoli)
     loss_angle: 1e-6,   // Q ~ 1e6 demonstrated in monolithic fused silica flexures in vacuum
+    specific_heat: 740.0,
+    thermal_cond: 1.38,
     source: "Corning 7980 datasheet; Cagnoli et al., Phys. Lett. A 272 (2000)",
 };
 
@@ -66,6 +78,8 @@ pub const SILICON: Material = Material {
     cte: 2.6e-6,
     tc_modulus: -6.0e-5, // -60 ppm/K (Hopcroft et al., JMEMS 2010)
     loss_angle: 1e-5,    // Q ~ 1e5 in vacuum for mesoscale etched flexures
+    specific_heat: 700.0,
+    thermal_cond: 148.0,
     source: "Hopcroft et al., JMEMS 19 (2010); Middlemiss et al., Nature 531 (2016)",
 };
 
@@ -79,6 +93,8 @@ pub const NI_SPAN_C: Material = Material {
     cte: 7.6e-6,
     tc_modulus: 1.0e-5, // tuned to ±10 ppm/K via heat treatment (Special Metals datasheet)
     loss_angle: 2e-4,   // Q ~ 5,000 in vacuum
+    specific_heat: 500.0,
+    thermal_cond: 12.1,
     source: "Special Metals Ni-Span-C 902 datasheet (thermoelastic alloy)",
 };
 
@@ -92,6 +108,8 @@ pub const MARAGING_STEEL: Material = Material {
     cte: 10.1e-6,
     tc_modulus: -2.5e-4, // ~-250 ppm/K (ASM Handbook; Cella et al. Virgo GAS)
     loss_angle: 3e-4,    // Q ~ 3,300 (Virgo GAS maraging blades)
+    specific_heat: 452.0,
+    thermal_cond: 25.5,
     source: "ASM Handbook; Cella et al., Nucl. Instrum. Methods A 540 (2005)",
 };
 
@@ -105,6 +123,8 @@ pub const TI_6AL_4V: Material = Material {
     cte: 8.6e-6,
     tc_modulus: -4.0e-4,
     loss_angle: 2e-4, // Q ~ 5,000
+    specific_heat: 526.0,
+    thermal_cond: 6.7,
     source: "ASM Aerospace Specification Metals",
 };
 
@@ -118,6 +138,8 @@ pub const INVAR_36: Material = Material {
     cte: 1.2e-6, // ~1.2 ppm/K at 20 °C (NIST / Carpenter)
     tc_modulus: 4.8e-4,
     loss_angle: 5e-4,
+    specific_heat: 515.0,
+    thermal_cond: 10.5,
     source: "Carpenter Technology Invar 36 datasheet",
 };
 
@@ -131,6 +153,8 @@ pub const TUNGSTEN: Material = Material {
     cte: 4.5e-6,
     tc_modulus: -1.1e-4,
     loss_angle: 5e-4,
+    specific_heat: 132.0,
+    thermal_cond: 173.0,
     source: "CRC Handbook of Chemistry and Physics",
 };
 
@@ -144,6 +168,8 @@ pub const AL_6061: Material = Material {
     cte: 23.6e-6,
     tc_modulus: -5.0e-4,
     loss_angle: 5e-4,
+    specific_heat: 896.0,
+    thermal_cond: 167.0,
     source: "ASM Handbook",
 };
 
@@ -157,6 +183,8 @@ pub const CU_BE: Material = Material {
     cte: 17.8e-6,
     tc_modulus: -3.5e-4,
     loss_angle: 2e-4,
+    specific_heat: 420.0,
+    thermal_cond: 105.0,
     source: "Materion Alloy 25 (C17200) datasheet",
 };
 

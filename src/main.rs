@@ -260,6 +260,22 @@ fn main() {
             sv.crossover_hz, sv.phase_margin_deg, sv.parasitic_gain_margin_db
         );
     }
+    if let Some(ds) = o.dissipation {
+        let rough = d.dissipation_at(Environment::PORTABLE_QUIET.temp_k, 1.0);
+        println!("\n=== Diamond D1: Real Q, Lifshitz-Roukes TED & Squeeze-Film Vacuum Budget ===");
+        println!(
+            "  0.85 mm gap squeeze-film amp = {:.1}x | Kn = {:.1e} @ {:.1e} Pa ({:.1e} Torr)",
+            ds.squeeze_amplification, ds.knudsen_gap, ds.pressure_pa, ds.pressure_torr
+        );
+        println!(
+            "  Q budget @ {:.1e} Pa: Q_struct={:.2e} | Q_TED(tors)={:.2e} | Q_TED(rock)={:.2e} | Q_gas={:.2e} => Q_total={:.2e}",
+            ds.pressure_pa, ds.q_structural, ds.q_ted_torsion, ds.q_ted_rocking, ds.q_gas, ds.q_total
+        );
+        println!(
+            "  Derived vacuum spec (gas <= 10% solid loss): P_max <= {:.2e} Pa ({:.2e} Torr) | Roughing 1 Pa collapses Q -> {:.0}",
+            ds.required_vacuum_pa, ds.required_vacuum_torr, rough.q_total
+        );
+    }
 
     // 5. Security 3D full-tensor inversion demo using the optimized instrument's real noise floor
     println!("\n=== Full-Tensor 3D Tunnel Localization Demo (9 stations x 2 m spacing) ===");

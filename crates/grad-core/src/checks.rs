@@ -7,6 +7,10 @@ use cortenforge::cf_design::mechanism::mass::mass_properties;
 use cortenforge::cf_design::{ParamStore, Solid};
 use nalgebra::{Matrix3, Point3, Unit, UnitQuaternion, Vector3};
 
+use crate::dissipation::{
+    analyze_crossed_bar_dissipation, lifshitz_roukes_ted_inv_q, squeeze_film_amplification,
+    zener_peak_freq_hz,
+};
 use crate::environment::Environment;
 use crate::exact;
 use crate::fem::{mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem};
@@ -710,10 +714,78 @@ fn digital_twin_mujoco() -> Vec<Check> {
     ]
 }
 
+fn dissipation_and_vacuum() -> Vec<Check> {
+    // 1. Lifshitz-Roukes TED exact peak value: max Q_TED^-1 = 0.4942 * Δ_E right at f_Zener = π χ / (2 t²)
+    let t_m = 80e-6; // 80 µm fused silica ribbon
+    let temp = 293.15;
+    let delta_e = FUSED_SILICA.youngs_modulus * FUSED_SILICA.cte.powi(2) * temp
+        / (FUSED_SILICA.density * FUSED_SILICA.specific_heat);
+    let f_peak = zener_peak_freq_hz(&FUSED_SILICA, t_m);
+    let inv_q_peak = lifshitz_roukes_ted_inv_q(&FUSED_SILICA, t_m, f_peak, temp);
+    let peak_err = (inv_q_peak / (0.494_215 * delta_e) - 1.0).abs();
+
+    // 2. Lifshitz-Roukes TED asymptotic slopes: low-f ∝ f (10x freq -> 10x loss), high-f ∝ 1/f
+    let q_lo1 = lifshitz_roukes_ted_inv_q(&FUSED_SILICA, t_m, f_peak * 1e-4, temp);
+    let q_lo2 = lifshitz_roukes_ted_inv_q(&FUSED_SILICA, t_m, f_peak * 1e-3, temp);
+    let q_hi1 = lifshitz_roukes_ted_inv_q(&FUSED_SILICA, t_m, f_peak * 1e3, temp);
+    let q_hi2 = lifshitz_roukes_ted_inv_q(&FUSED_SILICA, t_m, f_peak * 1e4, temp);
+    let slope_err = ((q_lo2 / q_lo1) / 10.0 - 1.0)
+        .abs()
+        .max(((q_hi1 / q_hi2) / 10.0 - 1.0).abs());
+
+    // 3. Free-molecular gas damping linear scaling in pressure P & exact required_vacuum_pa (Q_gas = 10*Q_solid)
+    let d1 = analyze_crossed_bar_dissipation(
+        &FUSED_SILICA, 2.2, 0.08, 1.027, 1.06, 0.08, 8.8, 1.8e-4, 0.30, 1.88, 250.0, 0.85,
+        1.0e-4, temp,
+    );
+    let d10 = analyze_crossed_bar_dissipation(
+        &FUSED_SILICA, 2.2, 0.08, 1.027, 1.06, 0.08, 8.8, 1.8e-4, 0.30, 1.88, 250.0, 0.85,
+        1.0e-3, temp,
+    );
+    let d_req = analyze_crossed_bar_dissipation(
+        &FUSED_SILICA, 2.2, 0.08, 1.027, 1.06, 0.08, 8.8, 1.8e-4, 0.30, 1.88, 250.0, 0.85,
+        d1.required_vacuum_pa, temp,
+    );
+    let inv_q_solid = 1.0 / d_req.q_structural + 1.0 / d_req.q_ted_torsion;
+    let req_ratio_err = ((d_req.q_gas * inv_q_solid) / 10.0 - 1.0).abs();
+
+    // 4. Narrow-gap 0.85 mm squeeze-film amplification > 5x over wide 20 mm unconfined gap
+    let amp_narrow = squeeze_film_amplification(250e-6, 0.85e-3);
+    let amp_wide = squeeze_film_amplification(250e-6, 20.0e-3);
+
+    vec![
+        Check {
+            what: "Lifshitz-Roukes TED peak equals 0.4942 * Delta_E at f_Zener",
+            off: peak_err,
+            limit: 1e-3,
+        },
+        Check {
+            what: "Lifshitz-Roukes TED low-f (f) & high-f (1/f) asymptotes",
+            off: slope_err,
+            limit: 2e-2,
+        },
+        Check {
+            what: "free-molecular gas Q scales strictly as 1/P with pressure",
+            off: ((d1.q_gas / d10.q_gas) / 10.0 - 1.0).abs(),
+            limit: 1e-12,
+        },
+        Check {
+            what: "derived required_vacuum_pa gives exact Q_gas = 10 * Q_solid",
+            off: req_ratio_err,
+            limit: 1e-12,
+        },
+        Check {
+            what: "0.85 mm electrode gap squeeze-film amplifies gas drag >5x",
+            off: if amp_narrow > 5.0 * amp_wide { 0.0 } else { 1.0 },
+            limit: 0.0,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 11] = [
+    let groups: [fn() -> Vec<Check>; 12] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -725,6 +797,7 @@ pub fn all() -> Vec<Check> {
         flexure_fem_and_mujoco,
         servo_and_electrostatics,
         digital_twin_mujoco,
+        dissipation_and_vacuum,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));

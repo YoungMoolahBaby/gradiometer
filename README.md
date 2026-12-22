@@ -5,8 +5,8 @@ targeting security void, tunnel, hidden-room, and shielded-mass detection, model
 [CortenForge](https://github.com/via-balaena/CortenForge) 0.10.0.
 
 ```
-cargo test --workspace            # 71/71 verified physics, FEM, MuJoCo, servo, clutter, CAD & quantum checks
-cargo run                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–4B
+cargo test --workspace            # 76/76 verified physics, FEM, MuJoCo, servo, TED/vacuum, clutter & CAD checks
+cargo run                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–4B + D1
 cargo run -- --json report.json   # export machine-readable scorecard + optimization JSON
 cargo run -- --fab out_fab/       # export watertight STL + 3MF BOM parts, cutaway assembly & bom.json
 ```
@@ -27,7 +27,7 @@ cargo run -- --fab out_fab/       # export watertight STL + 3MF BOM parts, cutaw
   6. `superconducting` — Cryogenic 4.2 K Niobium + DC-SQUID Superconducting SGG (Paik/Moody class)
 - **`crates/grad-mission`**: 3D security scenes, Neyman-Pearson detection, clutter-robust VarPro 3D full-tensor inversion + Fisher/CRLB + GLRT threat classifier, Gate 4 optimizer, and 100 m security corridor survey planner.
 
-## Key Results (`cargo run`, 2026-12-22, 71/71 physics checks passing)
+## Key Results (`cargo run`, 2026-12-22, 76/76 physics checks passing)
 
 ### 100 m Border-Corridor Sweep (10 m deep 2 m tunnel, >=5σ worst-case, <=0.25 m depth 1σ)
 

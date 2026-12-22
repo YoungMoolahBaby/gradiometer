@@ -21,6 +21,7 @@ CortenForge 0.10.0.
 | Layer 3A | Full parametric CortenForge CAD fabrication package (4 watertight/manifold BOM parts, 10.86 kg total flanged head, exact 0.850 mm SDF electrode gap, binary STL + 3MF + `bom.json`) | done 2026-12-22 |
 | Layer 4A | Frontier reference variants on the same `grad-core` scorecard: Cold-Atom Quantum ⁸⁷Rb (`Nature` 2022 + 4ħk LMT) & Cryogenic 4.2 K Superconducting SGG (`DC-SQUID`) | done 2026-12-22 |
 | Layer 4B | 3D Security Survey Mission Planner: optimal station spacing, dwell allocation, worst-case SNR, Fisher/CRLB depth 1σ, and 100 m border corridor sweep comparison across all 6 classes | done 2026-12-22 |
+| Diamond D1 | First-principles dissipation: Lifshitz-Roukes TED + Cavalleri/LPF 0.85 mm squeeze-film gas damping -> derived `Q_total = 9.97e5` & `P_max <= 7.2e-4 Pa` (`5.4e-6 Torr`) NEG vacuum spec | done 2026-12-22 |
 
 ## Key Physics Findings (all numbers from `cargo run`, 2026-12-22, 38/38 checks passing)
 
@@ -43,8 +44,9 @@ CortenForge 0.10.0.
    A 2 m diameter horizontal tunnel in 2500 kg/m³ rock gives **116.5 E @ 3 m**, **41.9 E @ 5 m**,
    **10.48 E @ 10 m** (exact infinite-cylinder model).
 
-## Complete Stack Status
+## Foundation Hardening Status (Diamonding Bottom-Up)
 
-All planned physics, simulation, control, inversion, fabrication, frontier-benchmark, and mission
-planning layers (Step 1, Gates 1–4, Layers 2A, 2B, 2C, 3A, 3B, 4A, 4B) are complete and verified
-(**71/71 checks passing**).
+- **D1 (done, 76/76 checks):** Lifshitz-Roukes TED + squeeze-film free-molecular gas damping -> exact vacuum spec (`<= 7.2e-4 Pa`) & real combined structural+viscous thermal noise.
+- **D2 (next):** Magnetic/eddy-current damping & multi-shell mu-metal shielding (preventing nearby steel trucks/rebar/50-60 Hz fields from spoofing gravity).
+- **D3:** True 3D solid-to-solid self-gravity (actual Layer 3A flanged chamber + 0.85 mm electrode yokes acting on the 3D bar).
+- **D4:** Real USGS Peterson NLNM/NHNM frequency-dependent seismic PSD (0.15 Hz microseism peak) + GitHub Actions CI (`cargo test` + `clippy`).

@@ -313,6 +313,7 @@ impl GradiometerVariant for RotatingAccelerometer {
             min_parasitic_hz: None,
             mode_separation_ratio: None,
             servo: None,
+            dissipation: None,
             noise,
             warnings,
         }

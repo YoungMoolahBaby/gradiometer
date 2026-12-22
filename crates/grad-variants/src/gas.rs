@@ -302,6 +302,7 @@ impl GradiometerVariant for GeometricAntiSpring {
             min_parasitic_hz: Some(trans_hz),
             mode_separation_ratio: Some(trans_hz / f0),
             servo: None,
+            dissipation: None,
             noise,
             warnings,
         }

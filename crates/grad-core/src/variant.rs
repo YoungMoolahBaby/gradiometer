@@ -6,6 +6,7 @@ use cortenforge::cf_design::Solid;
 use nalgebra::Matrix3;
 use serde::{Deserialize, Serialize};
 
+use crate::dissipation::DissipationReport;
 use crate::environment::Environment;
 use crate::servo::ServoTrimReport;
 
@@ -157,6 +158,8 @@ pub struct Scorecard {
     pub mode_separation_ratio: Option<f64>,
     /// First-principles electrostatic force-rebalance & trim servo report (Layer 2B).
     pub servo: Option<ServoTrimReport>,
+    /// First-principles thermoelastic + free-molecular squeeze-film dissipation report (Diamond D1).
+    pub dissipation: Option<DissipationReport>,
     /// Noise & drift budget over `dwell_s`, E.
     pub noise: NoiseBudget,
     /// Key design feasibility / warning flags (empty = clean).
