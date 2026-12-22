@@ -21,6 +21,7 @@ use grad_mission::clutter::invert_tunnel_and_clutter;
 use grad_mission::detection::{evaluate_detection, max_detection_depth_m};
 use grad_mission::inversion::{TensorStation, invert_tunnel};
 use grad_mission::optimizer::{DesignConstraints, optimize_crossed_bar};
+use grad_mission::planner::{SurveySpec, plan_corridor_survey};
 use grad_mission::scene::SecurityScene;
 use grad_variants::crossed_bar::CrossedBarTorsion;
 use grad_variants::fabrication::{build_fabrication_package, export_fabrication_package};
@@ -457,6 +458,39 @@ fn main() {
         fab_rep.clearances.bar_to_endcap_mm,
         fab_rep.clearances.all_clear
     );
+
+    // 8. Layer 4B: 100 m Border-Corridor Mission Sweep Comparison (All Frontier Classes)
+    let survey = SurveySpec::BORDER_100M_10M_DEEP;
+    println!(
+        "\n=== Layer 4B: 100 m Security Corridor Sweep Plan (10 m deep 2 m tunnel, >=5σ, <=0.25 m 1σ) ==="
+    );
+    println!(
+        "  {:<20} {:>7} {:>5} {:>4} {:>6} {:>7} {:>7} {:>7} {:>8} {:>4}",
+        "class", "mass kg", "dx m", "stns", "dwell", "sig E", "wc SNR", "dz 1σ", "sweep", "ok"
+    );
+    let contenders: Vec<&dyn GradiometerVariant> = vec![
+        &opt.optimized_design,
+        portfolio[5].as_ref(), // rag_ftg
+        portfolio[6].as_ref(), // quantum_rb87
+        portfolio[7].as_ref(), // quantum_lmt4
+        portfolio[8].as_ref(), // sgg_4k_squid
+    ];
+    for c in contenders {
+        let p = plan_corridor_survey(c, &Environment::PORTABLE_QUIET, &survey);
+        println!(
+            "  {:<20} {:>7.1} {:>5.1} {:>4} {:>5.0}s {:>7.3} {:>7.1} {:>6.3}m {:>6.1}m {:>4}",
+            p.variant_id,
+            p.total_head_mass_kg,
+            p.station_spacing_m,
+            p.num_stations,
+            p.dwell_per_station_s,
+            p.station_noise_e,
+            p.worst_case_snr,
+            p.depth_sigma_crlb_m,
+            p.total_sweep_min,
+            if p.mission_feasible { "YES" } else { "NO" }
+        );
+    }
 
     if let Some(dir) = fab_dir {
         match export_fabrication_package(&opt.optimized_design, &dir) {

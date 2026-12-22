@@ -5,4 +5,5 @@ pub mod clutter;
 pub mod detection;
 pub mod inversion;
 pub mod optimizer;
+pub mod planner;
 pub mod scene;

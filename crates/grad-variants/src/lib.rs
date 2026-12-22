@@ -9,11 +9,13 @@ pub mod crossed_bar;
 pub mod fabrication;
 pub mod gas;
 pub mod linear;
+pub mod quantum_atom;
 pub mod rag;
+pub mod superconducting;
 
 use grad_core::variant::GradiometerVariant;
 
-/// Standard portfolio of variations for head-to-head trade studies.
+/// Standard portfolio of variations across all 6 physical instrument classes.
 #[must_use]
 pub fn standard_portfolio() -> Vec<Box<dyn GradiometerVariant>> {
     vec![
@@ -23,5 +25,8 @@ pub fn standard_portfolio() -> Vec<Box<dyn GradiometerVariant>> {
         Box::new(crossed_bar::CrossedBarTorsion::portable_fused_silica()),
         Box::new(crossed_bar::CrossedBarTorsion::portal_heavy()),
         Box::new(rag::RotatingAccelerometer::ftg_precision()),
+        Box::new(quantum_atom::ColdAtomQuantum::portable_rb87_field()),
+        Box::new(quantum_atom::ColdAtomQuantum::nextgen_lmt4()),
+        Box::new(superconducting::SuperconductingSgg::paik_4k_full_tensor()),
     ]
 }

@@ -19,6 +19,8 @@ CortenForge 0.10.0.
 | Layer 2C | Clutter-robust VarPro multi-target 3D inversion (tunnel + vehicle + 200 E wall bg), analytical Fisher/CRLB (verified vs 120-trial MC), GLRT threat classifier | done 2026-12-22 |
 | Layer 3B | 4-DOF closed-loop `cortenforge::sim::mujoco` digital twin (200 Hz Tustin PID+notch, live nonlinear parallel-plate ES trim, 1000 E shake + 1.88 Hz parasitic excitation) | done 2026-12-22 |
 | Layer 3A | Full parametric CortenForge CAD fabrication package (4 watertight/manifold BOM parts, 10.86 kg total flanged head, exact 0.850 mm SDF electrode gap, binary STL + 3MF + `bom.json`) | done 2026-12-22 |
+| Layer 4A | Frontier reference variants on the same `grad-core` scorecard: Cold-Atom Quantum ⁸⁷Rb (`Nature` 2022 + 4ħk LMT) & Cryogenic 4.2 K Superconducting SGG (`DC-SQUID`) | done 2026-12-22 |
+| Layer 4B | 3D Security Survey Mission Planner: optimal station spacing, dwell allocation, worst-case SNR, Fisher/CRLB depth 1σ, and 100 m border corridor sweep comparison across all 6 classes | done 2026-12-22 |
 
 ## Key Physics Findings (all numbers from `cargo run`, 2026-12-22, 38/38 checks passing)
 
@@ -43,10 +45,6 @@ CortenForge 0.10.0.
 
 ## Complete Stack Status
 
-All planned physics, simulation, control, inversion, and fabrication layers (Step 1, Gates 1–4,
-Layers 2A, 2B, 2C, 3A, 3B) are complete and verified (**67/67 checks passing**). Optional future
-extensions:
-- **Multi-pass 3D security survey planner** (optimal station spacing & dwell time allocation for a
-  target corridor / building footprint).
-- **Cryogenic / quantum cold-atom comparison variant** plugged into `grad-core::GradiometerVariant`
-  to benchmark room-temp mechanical vs superconducting/quantum classes on the exact same scorecard.
+All planned physics, simulation, control, inversion, fabrication, frontier-benchmark, and mission
+planning layers (Step 1, Gates 1–4, Layers 2A, 2B, 2C, 3A, 3B, 4A, 4B) are complete and verified
+(**71/71 checks passing**).

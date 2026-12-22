@@ -44,8 +44,8 @@ impl Environment {
         name: "Portable Tripod (Quiet Field)",
         linear_vib_asd: 1.0e-5,    // ~1 µg/√Hz (between USGS NLNM ~1e-8 and NHNM ~1e-5 at 0.1-1 Hz)
         angular_accel_asd: 1.0e-6, // ~1 µrad/s²/√Hz ground tilt microseisms
-        rotation_rate_rad_s: 1.0e-6,
-        gyro_residual_rad_s: 1.0e-6, // no active FOG needed; Ω² = 1e-12 s⁻² = 0.001 E
+        rotation_rate_rad_s: 1.0e-7,
+        gyro_residual_rad_s: 1.0e-7, // ~0.1 deg compass heading error against Earth's Ω_E = 7.29e-5 rad/s
         delta_temp_k: 0.01,          // 10 mK over 100 s inside passive insulated shell
         grad_temp_k: 0.002,          // 2 mK differential across housing
         temp_k: 293.15,

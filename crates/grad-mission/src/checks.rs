@@ -15,6 +15,7 @@ use crate::clutter::{
 use crate::detection::{detection_probability, erfc_approx};
 use crate::inversion::{TensorStation, invert_compact, invert_tunnel};
 use crate::optimizer::{DesignConstraints, optimize_crossed_bar};
+use crate::planner::{SurveySpec, plan_corridor_survey};
 use crate::scene::SecurityScene;
 
 /// Run all mission-level verification checks.
@@ -300,6 +301,28 @@ pub fn all() -> Vec<Check> {
     checks.push(Check {
         what: "GLRT rejects 2000 kg truck + 200 E bg (zero false tunnel alarm)",
         off: tn_ok,
+        limit: 0.0,
+    });
+
+    // 11. Layer 4B Security Survey Planner: Gate 4 optimized portable head cleanly meets the
+    //     100 m border corridor 10 m deep tunnel sweep spec (5σ worst-case & <= 0.25 m depth 1σ).
+    let plan = plan_corridor_survey(
+        &opt.optimized_design,
+        &Environment::PORTABLE_QUIET,
+        &SurveySpec::BORDER_100M_10M_DEEP,
+    );
+    let plan_ok = if plan.mission_feasible
+        && plan.worst_case_snr >= 5.0
+        && plan.depth_sigma_crlb_m <= 0.25
+        && plan.total_sweep_min < 30.0
+    {
+        0.0
+    } else {
+        1.0
+    };
+    checks.push(Check {
+        what: "Layer 4B planner: 10 kg head sweeps 100 m border <30 min @ 5s",
+        off: plan_ok,
         limit: 0.0,
     });
 

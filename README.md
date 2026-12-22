@@ -5,8 +5,8 @@ targeting security void, tunnel, hidden-room, and shielded-mass detection, model
 [CortenForge](https://github.com/via-balaena/CortenForge) 0.10.0.
 
 ```
-cargo test --workspace            # 67/67 verified physics, FEM, MuJoCo, servo, clutter & CAD checks
-cargo run                         # full suite: checks, trade study, Gate 4 opt, Layers 2A/2B/2C/3B/3A
+cargo test --workspace            # 71/71 verified physics, FEM, MuJoCo, servo, clutter, CAD & quantum checks
+cargo run                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–4B
 cargo run -- --json report.json   # export machine-readable scorecard + optimization JSON
 cargo run -- --fab out_fab/       # export watertight STL + 3MF BOM parts, cutaway assembly & bom.json
 ```
@@ -18,16 +18,26 @@ cargo run -- --fab out_fab/       # export watertight STL + 3MF BOM parts, cutaw
   library, viscous + structural (`1/f`, Saulson 1990) thermal noise, optical/capacitive readouts,
   4 deployment environments, deterministic Monte Carlo CMRR/tolerance engine, CortenForge housing
   self-gravity + CTE thermal drift, and unified `GradiometerVariant` trait.
-- **`crates/grad-variants`**: Four architectures built on `grad-core` + CortenForge `Solid` CAD:
+- **`crates/grad-variants`**: Six physical instrument classes built on `grad-core` + CortenForge `Solid` CAD:
   1. `linear` — vertical linear spring-mass baseline (1000 Hz study nominal & 10 Hz softened)
   2. `gas` — Geometric Anti-Spring (Ni-Span-C Elinvar, models `Q_eff = Q/η` and `1g` drift)
-  3. `crossed_bar` — Monolithic Fused-Silica Crossed-Bar Torsion Scissors (3-axis Full Tensor)
+  3. `crossed_bar` — Monolithic Fused-Silica Taut-Band Crossed-Bar Torsion Scissors (3-axis Full Tensor + watertight BOM CAD)
   4. `rag` — 3-Disk Full-Tensor Rotating Accelerometer Gradiometer (`2ω` lock-in demodulation)
-- **`crates/grad-mission`**: 3D security scenes (smuggling tunnels, hidden rooms, shielded high-Z
-  contraband, operator clutter), Neyman-Pearson detection / 5σ max depth, Levenberg-Marquardt
-  5-component full-tensor 3D inversion, and Gate 4 constrained multidisciplinary optimizer.
+  5. `quantum_atom` — Differential Cold-Atom ⁸⁷Rb Interferometer (`Nature` 2022 portable & 4ħk LMT)
+  6. `superconducting` — Cryogenic 4.2 K Niobium + DC-SQUID Superconducting SGG (Paik/Moody class)
+- **`crates/grad-mission`**: 3D security scenes, Neyman-Pearson detection, clutter-robust VarPro 3D full-tensor inversion + Fisher/CRLB + GLRT threat classifier, Gate 4 optimizer, and 100 m security corridor survey planner.
 
-## Key Results (`cargo run`, 2026-12-22, 67/67 physics checks passing)
+## Key Results (`cargo run`, 2026-12-22, 71/71 physics checks passing)
+
+### 100 m Border-Corridor Sweep (10 m deep 2 m tunnel, >=5σ worst-case, <=0.25 m depth 1σ)
+
+| Class | Head Mass | Spacing | Dwell | Floor (E) | Worst SNR | Depth 1σ | Sweep Time | Meets Spec |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `crossed_bar_opt` *(room-temp)* | **9.4 kg** *(10.9 kg flanged)* | 5.0 m | 5 s | **0.021 E** | **593.6σ** | **0.015 m** | **7.0 min** | **YES** |
+| `rag_ftg` *(room-temp, mobile king)* | 27.8 kg | 5.0 m | 10 s | 0.283 E | 44.2σ | 0.203 m | 8.8 min | **YES** |
+| `quantum_rb87` *(Nature 2022 class)* | 51.2 kg | 2.5 m | 300 s | 1.257 E | 8.0σ | 1.011 m | 215.2 min | NO |
+| `quantum_lmt4` *(next-gen 4ħk)* | 86.7 kg | 5.0 m | 5 s | 0.287 E | 30.3σ | 0.206 m | 7.0 min | **YES** |
+| `sgg_4k_squid` *(4.2 K cryo)* | 68.0 kg | 5.0 m | 5 s | **0.009 E** | **1342.9σ** | **0.007 m** | **7.0 min** | **YES** |
 
 | Variant | Quiet (60 s) | Urban (60 s) | Portal (30 s) | Mobile (10 s) | 1g Sag | Primary Bottleneck |
 |---|---:|---:|---:|---:|---:|---|

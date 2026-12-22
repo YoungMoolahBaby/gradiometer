@@ -3,13 +3,17 @@
 use nalgebra::{Matrix3, Point3, Vector3};
 
 use grad_core::checks::Check;
-use grad_core::gravity::{EOTVOS, Lumps, MM};
+use grad_core::environment::Environment;
+use grad_core::gravity::{EOTVOS, G0, Lumps, MM};
+use grad_core::variant::GradiometerVariant;
 
 use crate::crossed_bar::CrossedBarTorsion;
 use crate::fabrication::build_fabrication_package;
 use crate::gas::GeometricAntiSpring;
 use crate::linear::LinearVertical;
+use crate::quantum_atom::{ColdAtomQuantum, RB87_K_EFF};
 use crate::rag::RotatingAccelerometer;
+use crate::superconducting::SuperconductingSgg;
 
 /// Run all variation-level physics checks.
 #[must_use]
@@ -120,6 +124,35 @@ pub fn all() -> Vec<Check> {
     checks.push(Check {
         what: "Layer 3A CAD: all internal bob/chamber/endcap clearances pass",
         off: if fab_rep.clearances.all_clear { 0.0 } else { 1.0 },
+        limit: 0.0,
+    });
+
+    // 6. Layer 4A Frontier Reference Checks: Cold-Atom ⁸⁷Rb QPN & Cryogenic 4.2 K SGG
+    let qa_field = ColdAtomQuantum::portable_rb87_field();
+    let qa_lmt = ColdAtomQuantum::nextgen_lmt4();
+    let exact_scale = RB87_K_EFF * qa_field.baseline_m * qa_field.interrogation_t_s.powi(2);
+    let exact_drop = 2.0 * G0 * qa_field.interrogation_t_s.powi(2);
+    checks.push(Check {
+        what: "Cold-Atom 87Rb: Mach-Zehnder scale k_eff*B*T^2 & drop 2*g0*T^2",
+        off: ((qa_field.phase_scale_factor() / exact_scale - 1.0).abs())
+            .max((qa_field.drop_height_m() / exact_drop - 1.0).abs()),
+        limit: 1e-12,
+    });
+    let expected_lmt_gain = (qa_lmt.lmt_order / qa_field.lmt_order)
+        * (qa_lmt.contrast / qa_field.contrast)
+        * (qa_lmt.atoms_per_cloud / qa_field.atoms_per_cloud).sqrt()
+        * (qa_lmt.interrogation_t_s / qa_field.interrogation_t_s).powi(2);
+    let actual_lmt_gain = qa_field.single_shot_qpn_e() / qa_lmt.single_shot_qpn_e();
+    checks.push(Check {
+        what: "Cold-Atom 4hk LMT QPN scaling vs closed-form N*C*sqrt(Na)*T^2",
+        off: (actual_lmt_gain / expected_lmt_gain - 1.0).abs(),
+        limit: 1e-12,
+    });
+    let sgg = SuperconductingSgg::paik_4k_full_tensor();
+    let sgg_sc = sgg.evaluate(&Environment::PORTABLE_QUIET, 60.0, 100);
+    checks.push(Check {
+        what: "Cryogenic 4.2 K SGG quiet floor < 0.01 E (lab benchmark)",
+        off: (sgg_sc.noise.total_e - 0.01).max(0.0),
         limit: 0.0,
     });
 
