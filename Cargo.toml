@@ -1,0 +1,10 @@
+[package]
+name = "gradiometer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Making a gradiometer, modelled with CortenForge"
+publish = false
+
+[dependencies]
+cortenforge = "0.10.0"
