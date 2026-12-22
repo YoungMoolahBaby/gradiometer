@@ -212,6 +212,7 @@ impl GradiometerVariant for SuperconductingSgg {
             mode_separation_ratio: Some(15.0),
             servo: None,
             dissipation: None,
+            magnetics: None,
             noise,
             warnings: vec!["cryogenic 4.2 K He / pulse-tube (~65 kg, ~1 kW, non-backpackable)".into()],
         }

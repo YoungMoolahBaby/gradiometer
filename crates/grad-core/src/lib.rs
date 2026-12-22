@@ -10,6 +10,7 @@ pub mod exact;
 pub mod fem;
 pub mod flexure;
 pub mod gravity;
+pub mod magnetics;
 pub mod materials;
 pub mod noise;
 pub mod self_gravity;

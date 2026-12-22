@@ -230,6 +230,7 @@ impl GradiometerVariant for ColdAtomQuantum {
             mode_separation_ratio: None,
             servo: None,
             dissipation: None,
+            magnetics: None,
             noise,
             warnings,
         }

@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use grad_core::environment::Environment;
 use grad_core::fem::{mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem};
 use grad_core::gravity::point_mass;
+use grad_core::magnetics::{MagneticShieldSpec, analyze_crossed_bar_magnetics};
 use grad_core::materials::FUSED_SILICA;
 use grad_core::tolerance::Rng;
 use grad_core::twin::{DigitalTwinConfig, run_closed_loop_twin};
@@ -274,6 +275,31 @@ fn main() {
         println!(
             "  Derived vacuum spec (gas <= 10% solid loss): P_max <= {:.2e} Pa ({:.2e} Torr) | Roughing 1 Pa collapses Q -> {:.0}",
             ds.required_vacuum_pa, ds.required_vacuum_torr, rough.q_total
+        );
+    }
+    if let Some(mg) = o.magnetics {
+        let unsh = analyze_crossed_bar_magnetics(
+            &MagneticShieldSpec::UNSHIELDED_UNDEGAUSSED,
+            d.bar_length_m,
+            d.bob_radius_mm(),
+            d.bar_inertia_zz(),
+            d.quadrupole_moment(),
+            m6.f_torsion_hz,
+            500.0,
+            3.0,
+        );
+        println!("\n=== Diamond D2: Electromagnetic Shielding, Eddy Q & Steel-SUV Spoof Rejection ===");
+        println!(
+            "  Dual 1 mm Mu-Metal (μr=25k): S_B = {:.0} ({:.1} dB) | B_int = {:.1} nT | Q_eddy = {:.2e} (em_clean = {})",
+            mg.shielding_factor,
+            mg.shielding_db,
+            mg.internal_b_t * 1e9,
+            mg.q_eddy,
+            mg.em_clean
+        );
+        println!(
+            "  1800 kg steel SUV @ 3 m mag spoof: {:.2e} E shielded vs {:.3} E unshielded | Un-degaussed 3 mT Invar Q_eddy -> {:.0}",
+            mg.vehicle_mag_spoof_e, mg.unshielded_spoof_e, unsh.q_eddy
         );
     }
 

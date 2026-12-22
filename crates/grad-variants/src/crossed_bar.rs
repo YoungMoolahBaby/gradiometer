@@ -17,6 +17,7 @@ use grad_core::dissipation::{DissipationReport, analyze_crossed_bar_dissipation}
 use grad_core::environment::Environment;
 use grad_core::flexure::{RibbonSpec, SixDofModalReport, SuspensionTopology, analyze_ribbon_6dof};
 use grad_core::gravity::{EOTVOS, G0, MM};
+use grad_core::magnetics::{MagneticShieldSpec, MagneticsReport, analyze_crossed_bar_magnetics};
 use grad_core::materials::{FUSED_SILICA, INVAR_36, Material, TUNGSTEN};
 use grad_core::noise::{DampingModel, ReadoutModel, boxcar_rms, torsional_thermal_torque_asd};
 use grad_core::self_gravity::analyze_housing;
@@ -57,6 +58,8 @@ pub struct CrossedBarTorsion {
     pub actuator: ElectrostaticActuatorSpec,
     /// Sealed vacuum chamber pressure, Pa (e.g. `1e-4 Pa` = `7.5e-7 Torr` via passive NEG getter).
     pub chamber_pressure_pa: f64,
+    /// Multi-shell Mu-Metal magnetic shielding & Invar degaussing specification (Diamond D2).
+    pub magnetic_shield: MagneticShieldSpec,
     pub voxel_mm: f64,
 }
 
@@ -87,6 +90,7 @@ impl CrossedBarTorsion {
             fab: FabricationGrade::MONOLITHIC_ACTIVE_TRIM,
             actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
             chamber_pressure_pa: 1.0e-4, // 7.5e-7 Torr sealed ConFlat + passive SAES NEG getter
+            magnetic_shield: MagneticShieldSpec::DUAL_MUMETAL_DEGAUSSED,
             voxel_mm: 4.0,
         }
     }
@@ -117,6 +121,7 @@ impl CrossedBarTorsion {
             fab: FabricationGrade::MONOLITHIC_ACTIVE_TRIM,
             actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
             chamber_pressure_pa: 1.0e-4,
+            magnetic_shield: MagneticShieldSpec::DUAL_MUMETAL_DEGAUSSED,
             voxel_mm: 6.0,
         }
     }
@@ -228,6 +233,22 @@ impl CrossedBarTorsion {
             self.actuator.gap_mm,
             pressure_pa,
             temp_k,
+        )
+    }
+
+    /// Full Diamond D2 electromagnetic analysis against a passing 1,800 kg steel SUV (`500 A·m²` @ `3 m`).
+    #[must_use]
+    pub fn magnetics_report(&self) -> MagneticsReport {
+        let modal = self.modal_6dof();
+        analyze_crossed_bar_magnetics(
+            &self.magnetic_shield,
+            self.bar_length_m,
+            self.bob_radius_mm(),
+            self.bar_inertia_zz(),
+            self.quadrupole_moment(),
+            modal.f_torsion_hz,
+            500.0,
+            3.0,
         )
     }
 
@@ -344,7 +365,9 @@ impl GradiometerVariant for CrossedBarTorsion {
         let f0 = modal.f_torsion_hz;
         let omega0 = 2.0 * PI * f0;
         let diss = self.dissipation_at(env.temp_k, self.chamber_pressure_pa);
-        let q = diss.q_total;
+        let mag = self.magnetics_report();
+        // Combine real structural + TED + gas + eddy-current losses!
+        let q = 1.0 / (1.0 / diss.q_total + 1.0 / mag.q_eddy);
         let izz = self.bar_inertia_zz();
         let q_mom = self.quadrupole_moment();
         let sag_mm = modal.axial_sag_mm;
@@ -495,6 +518,7 @@ impl GradiometerVariant for CrossedBarTorsion {
             mode_separation_ratio: Some(modal.mode_separation_ratio),
             servo: Some(servo),
             dissipation: Some(diss),
+            magnetics: Some(mag),
             noise,
             warnings,
         }

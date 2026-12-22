@@ -19,6 +19,9 @@ use crate::flexure::{
     vlasov_warping_factor,
 };
 use crate::gravity::{EOTVOS, G0, K_B, Lumps, MM, Pull, point_mass};
+use crate::magnetics::{
+    MagneticShieldSpec, analyze_crossed_bar_magnetics, vehicle_magnetic_dipole,
+};
 use crate::materials::{AL_6061, FUSED_SILICA};
 use crate::noise::{DampingModel, ROOM_TEMP_K, boxcar_rms, linear_thermal_accel_asd};
 use crate::self_gravity::{analyze_lumps, scale_lumps_constant_mass};
@@ -782,10 +785,78 @@ fn dissipation_and_vacuum() -> Vec<Check> {
     ]
 }
 
+fn magnetics_and_shielding() -> Vec<Check> {
+    // 1. Dipole field, gradient & curvature satisfy exact derivatives dB/dr and d²B/dr²
+    let r = 3.0;
+    let h = 1e-4;
+    let m_dip = 500.0;
+    let (b, g, c) = vehicle_magnetic_dipole(m_dip, r);
+    let (bp, gp, _) = vehicle_magnetic_dipole(m_dip, r + h);
+    let (bm, gm, _) = vehicle_magnetic_dipole(m_dip, r - h);
+    let fd_g = (bm - bp) / (2.0 * h); // |dB/dr| = -dB/dr
+    let fd_c = (gm - gp) / (2.0 * h); // |d²B/dr²| = -dg/dr
+
+    // 2. Sumner (1987) 2-layer coaxial shield limits:
+    //    - Zero gap (r1 == r2): reduces to additive 1 + s1 + s2 (no multiplicative gap gain)
+    //    - Large gap (r2 >> r1): approaches multiplicative S1 * S2!
+    let mut zero_gap = MagneticShieldSpec::DUAL_MUMETAL_DEGAUSSED;
+    zero_gap.r2_mm = zero_gap.r1_mm;
+    let s1 = (zero_gap.mu_r * zero_gap.thickness_mm) / (2.0 * zero_gap.r1_mm);
+    let zero_gap_err = (zero_gap.shielding_factor() / (1.0 + 2.0 * s1) - 1.0).abs();
+
+    // 3. Eddy-current Q scales strictly as 1/B² with internal uniform field!
+    let mut s_1x = MagneticShieldSpec::UNSHIELDED_UNDEGAUSSED;
+    s_1x.chamber_remanent_b_t = 1.0e-3;
+    let mut s_2x = s_1x;
+    s_2x.chamber_remanent_b_t = 2.0e-3;
+    let r1 = analyze_crossed_bar_magnetics(&s_1x, 0.08, 8.8, 1.8e-4, 1.7e-4, 0.30, 0.0, 3.0);
+    let r2 = analyze_crossed_bar_magnetics(&s_2x, 0.08, 8.8, 1.8e-4, 1.7e-4, 0.30, 0.0, 3.0);
+    let b_ratio_sq = (r2.internal_b_t / r1.internal_b_t).powi(2);
+    let eddy_scale_err = ((r1.q_eddy / r2.q_eddy) / b_ratio_sq - 1.0).abs();
+
+    // 4. Dual Mu-Metal + degaussed Invar crushes steel-SUV magnetic spoofing by >1000x & passes em_clean!
+    let shielded = analyze_crossed_bar_magnetics(
+        &MagneticShieldSpec::DUAL_MUMETAL_DEGAUSSED,
+        0.08, 8.8, 1.8e-4, 1.7e-4, 0.30, 500.0, 3.0,
+    );
+    let unshielded = analyze_crossed_bar_magnetics(
+        &MagneticShieldSpec::UNSHIELDED_UNDEGAUSSED,
+        0.08, 8.8, 1.8e-4, 1.7e-4, 0.30, 500.0, 3.0,
+    );
+
+    vec![
+        Check {
+            what: "vehicle magnetic dipole gradient & curvature vs stepped B(r)",
+            off: ((fd_g / g - 1.0).abs()).max((fd_c / c - 1.0).abs()).max(if b > 0.0 { 0.0 } else { 1.0 }),
+            limit: 1e-6,
+        },
+        Check {
+            what: "Sumner coaxial Mu-Metal shield zero-gap limit -> 1 + 2*S1",
+            off: zero_gap_err,
+            limit: 1e-12,
+        },
+        Check {
+            what: "tungsten eddy-current Q scales strictly as 1/B^2",
+            off: eddy_scale_err,
+            limit: 1e-10,
+        },
+        Check {
+            what: "dual Mu-Metal + degauss cuts 1800 kg SUV mag spoof >1000x",
+            off: shielded.vehicle_mag_spoof_e / unshielded.vehicle_mag_spoof_e.max(1e-12),
+            limit: 1e-3,
+        },
+        Check {
+            what: "shielded head EM clean (spoof <0.01 E & Q_eddy >= 1e7)",
+            off: if shielded.em_clean { 0.0 } else { 1.0 },
+            limit: 0.0,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 12] = [
+    let groups: [fn() -> Vec<Check>; 13] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -798,6 +869,7 @@ pub fn all() -> Vec<Check> {
         servo_and_electrostatics,
         digital_twin_mujoco,
         dissipation_and_vacuum,
+        magnetics_and_shielding,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));

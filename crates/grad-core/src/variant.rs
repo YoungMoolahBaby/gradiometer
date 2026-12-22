@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dissipation::DissipationReport;
 use crate::environment::Environment;
+use crate::magnetics::MagneticsReport;
 use crate::servo::ServoTrimReport;
 
 /// Which component(s) of the gravity gradient tensor `Γ` an architecture senses.
@@ -160,6 +161,8 @@ pub struct Scorecard {
     pub servo: Option<ServoTrimReport>,
     /// First-principles thermoelastic + free-molecular squeeze-film dissipation report (Diamond D1).
     pub dissipation: Option<DissipationReport>,
+    /// First-principles EM shielding, eddy-current Q & steel-vehicle magnetic spoofing (Diamond D2).
+    pub magnetics: Option<MagneticsReport>,
     /// Noise & drift budget over `dwell_s`, E.
     pub noise: NoiseBudget,
     /// Key design feasibility / warning flags (empty = clean).
