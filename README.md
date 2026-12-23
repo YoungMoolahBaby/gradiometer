@@ -5,11 +5,16 @@ targeting security void, tunnel, hidden-room, and shielded-mass detection, model
 [CortenForge](https://github.com/via-balaena/CortenForge) 0.10.0.
 
 ```
-cargo test --workspace                            # 133/133 verified physics, FEM, stochastic MuJoCo/RAG, servo, TED/UHV/NEG, EM, 3D self-grav, USGS/tilt seismic, optics/thermal, shock, 3-axis triaxial, CAD, 2D 6-way/terrain, QA & mobile gimbal checks
+cargo test --workspace                                 # 133/133 verified physics checks + SVG & JSON report unit tests
 cargo clippy --workspace --all-targets -- -D warnings  # zero-warning CI gate
-cargo run                                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–5B + D1–D12
-cargo run -- --json report.json                   # export machine-readable scorecard + optimization JSON
-cargo run -- --fab out_fab/                       # export watertight STL + 3MF BOM parts, cutaway assembly & bom.json
+cargo run -- check                                     # fast 133/133 physics verification gate only
+cargo run -- trade                                     # target signals + 6-class architecture scorecard
+cargo run -- optimize                                  # Gate 4 constrained optimization + D1–D9 reports
+cargo run -- twin                                      # Layer 3B + D7 stochastic MuJoCo twin + D12 RLS feedforward
+cargo run -- fab out_fab/                              # Layer 3A + D6 + D10b BOM/CAD check + STL/3MF/3-chamber/RAG export
+cargo run -- survey                                    # Layers 2C, 4B, 5A, 5B, D11, D12 terrain/QA/multi-env/mobile trade
+cargo run -- report out_report/                        # full deliverable bundle: report.json (D1–D12) + 4 SVG plots + SUMMARY.md
+cargo run                                              # full verified suite (`all`, also accepts --json/--fab/--stl/--plots)
 ```
 
 ## Workspace Architecture (Core + Pluggable Variations)

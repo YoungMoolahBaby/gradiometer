@@ -1087,6 +1087,7 @@ dependencies = [
  "grad-mission",
  "grad-variants",
  "nalgebra 0.34.2",
+ "serde",
  "serde_json",
 ]
 

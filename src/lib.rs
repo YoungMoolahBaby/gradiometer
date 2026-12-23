@@ -10,4 +10,6 @@ pub use grad_core as core;
 pub use grad_mission as mission;
 pub use grad_variants as variants;
 
+pub mod plots;
+pub mod report;
 pub mod study;

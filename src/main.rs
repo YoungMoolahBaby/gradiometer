@@ -1,14 +1,20 @@
-//! Gradiometer engineering CLI:
-//! 1. Verifies every physics check across `grad-core`, `grad-variants`, and `grad-mission`.
-//! 2. Prints security target signal table (including exact 2D line tunnels vs 3D chambers).
-//! 3. Runs the head-to-head scorecard of all 4 architectures across deployment profiles.
-//! 4. Runs the Gate 4 joint optimizer on the top portable architecture + 3D tunnel inversion demo.
+//! Gradiometer engineering CLI (Track C subcommand suite):
+//! - `gradiometer` / `gradiometer all` : full verified suite (all checks, trade, opt, twin, fab, survey)
+//! - `gradiometer check`               : 133/133 physics verification gate only
+//! - `gradiometer trade`               : target signals + 6-class architecture trade study
+//! - `gradiometer optimize`            : Gate 4 constrained optimization + D1–D9 reports
+//! - `gradiometer twin`                : Layer 3B + D7 stochastic MuJoCo twin + D12 RLS feedforward
+//! - `gradiometer fab [out_dir]`       : Layer 3A + D6 + D3 + D10b CAD BOM validation (+ optional export)
+//! - `gradiometer survey`              : Layers 2C, 4B, 5A, 5B, D11, D12 terrain/QA/multi-env/mobile trade
+//! - `gradiometer report <out_dir>`    : full deliverable bundle (`report.json`, 4 SVG plots, `SUMMARY.md`)
 //!
-//! Optional CLI flags:
-//! - `--json <path>`  dump full machine-readable trade-study JSON
-//! - `--stl <dir>`    export CortenForge `Solid` meshes of the top variants via `cf_mesh`
+//! Backward-compatible flags on `all` (or bare `gradiometer`):
+//! - `--json <path>`   dump complete D1–D12 + L5A–L5B machine-readable JSON report
+//! - `--fab <dir>`     export Layer 3A + D10b watertight STL + 3MF BOM & assemblies
+//! - `--stl <dir>`     export CortenForge `Solid` meshes of top variants
+//! - `--plots <dir>`   export all 4 pure-Rust SVG engineering plots
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use grad_core::dissipation::{VacuumSystemSpec, analyze_vacuum_lifetime};
 use grad_core::environment::Environment;
@@ -33,7 +39,7 @@ use grad_mission::inversion::{TensorStation, invert_tunnel};
 use grad_mission::multihyp::{
     classify_2d_survey, invert_finite_tunnel_blind, make_2d_grid_positions,
 };
-use grad_mission::optimizer::{DesignConstraints, optimize_crossed_bar};
+use grad_mission::optimizer::{DesignConstraints, OptimizationResult, optimize_crossed_bar};
 use grad_mission::planner::{
     SurveySpec, compare_multi_env_corridor, plan_corridor_survey, plan_mobile_driveby_survey,
 };
@@ -53,32 +59,104 @@ use grad_variants::fabrication::{
 };
 use grad_variants::rag::RotatingAccelerometer;
 use grad_variants::standard_portfolio;
+use gradiometer::report::{build_full_engineering_report, run_all_checks, write_report_bundle};
 use nalgebra::Point3;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let json_path = flag_value(&args, "--json").map(PathBuf::from);
-    let stl_dir = flag_value(&args, "--stl").map(PathBuf::from);
-    let fab_dir = flag_value(&args, "--fab").map(PathBuf::from);
+    let subcmd = args
+        .get(1)
+        .filter(|s| !s.starts_with('-'))
+        .map(String::as_str);
 
-    // 1. Physics verification gate (core + variants + mission)
-    let mut all_checks = Vec::new();
-    all_checks.extend(grad_core::checks::all());
-    all_checks.extend(grad_variants::checks::all());
-    all_checks.extend(grad_mission::checks::all());
+    if args.iter().any(|a| a == "-h" || a == "--help") || subcmd == Some("help") {
+        print_usage();
+        return;
+    }
 
-    let passed = all_checks.iter().filter(|c| c.passes()).count();
-    println!("=== Physics Checks ({passed}/{} passed) ===", all_checks.len());
-    for c in &all_checks {
-        let tag = if c.passes() { "ok  " } else { "FAIL" };
+    match subcmd {
+        Some("check") => cmd_check(),
+        Some("trade") => cmd_trade(),
+        Some("optimize") => {
+            let opt = run_gate4_opt();
+            print_optimize_reports(&opt);
+        }
+        Some("twin") => {
+            let opt = run_gate4_opt();
+            print_twin_reports(&opt);
+        }
+        Some("fab") => {
+            let opt = run_gate4_opt();
+            let out_dir = args
+                .get(2)
+                .filter(|s| !s.starts_with('-'))
+                .map(PathBuf::from)
+                .or_else(|| flag_value(&args, "--fab").map(PathBuf::from));
+            print_fab_reports(&opt, out_dir.as_deref());
+        }
+        Some("survey") => {
+            let opt = run_gate4_opt();
+            print_survey_reports(&opt);
+        }
+        Some("report") => {
+            let out_dir = args
+                .get(2)
+                .filter(|s| !s.starts_with('-'))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("out_report"));
+            cmd_report(&out_dir);
+        }
+        None | Some("all") => cmd_all(&args),
+        Some(other) => {
+            eprintln!("Unknown subcommand: {other}\n");
+            print_usage();
+            std::process::exit(2);
+        }
+    }
+}
+
+fn print_usage() {
+    println!(
+        "gradiometer — Pure-Rust High-Tier Gravity Gradiometer Engineering Suite\n\
+         \n\
+         USAGE:\n\
+           gradiometer [SUBCOMMAND] [OPTIONS]\n\
+         \n\
+         SUBCOMMANDS:\n\
+           all                 Full verified suite (default when omitted)\n\
+           check               Run 133/133 physics verification gate only\n\
+           trade               Target signals + 6-class architecture trade study\n\
+           optimize            Gate 4 constrained optimization + D1–D9 reports\n\
+           twin                Layer 3B + D7 stochastic MuJoCo twin + D12 RLS feedforward\n\
+           fab [out_dir]       Layer 3A + D6 + D3 + D10b BOM/CAD check (+ optional STL/3MF export)\n\
+           survey              Layers 2C, 4B, 5A, 5B, D11, D12 terrain/QA/multi-env/mobile trade\n\
+           report <out_dir>    Write complete deliverable bundle (report.json + 4 SVGs + SUMMARY.md)\n\
+         \n\
+         OPTIONS (for `all` or bare `gradiometer`):\n\
+           --json <path>       Write complete D1–D12 + L5A–L5B machine-readable JSON report\n\
+           --fab <dir>         Export Layer 3A + D10b watertight STL + 3MF BOM & assemblies\n\
+           --stl <dir>         Export CortenForge Solid STL meshes of top variants\n\
+           --plots <dir>       Write all 4 pure-Rust SVG engineering plots into <dir>"
+    );
+}
+
+fn cmd_check() {
+    let summary = run_all_checks();
+    println!(
+        "=== Physics Checks ({}/{} passed) ===",
+        summary.passed, summary.total
+    );
+    for c in &summary.items {
+        let tag = if c.passed { "ok  " } else { "FAIL" };
         println!("  {tag} {:<62} {:.1e} / {:.1e}", c.what, c.off, c.limit);
     }
-    if passed != all_checks.len() {
+    if !summary.all_passed {
         eprintln!("ABORT: physics checks failed.");
         std::process::exit(1);
     }
+}
 
-    // 2. Security target signals (exact 2D tunnel vs 3D hidden room vs contraband vs clutter)
+fn cmd_trade() {
     println!("\n=== Security Target Signals (|Γ_zz| in Eotvos at 3, 5, 10 m) ===");
     for (label, vals) in [
         (
@@ -115,7 +193,6 @@ fn main() {
         );
     }
 
-    // 3. Head-to-head scorecard across all architectures and deployment environments
     println!("\n=== Diamond D4: USGS Peterson (1993) Seismic Ground Acceleration ASD ===");
     println!(
         "  0.03 Hz trough: NLNM={:.2e} | NHNM={:.2e} m/s²/√Hz  ||  0.15 Hz microseism: NLNM={:.2e} | NHNM={:.2e}",
@@ -133,15 +210,7 @@ fn main() {
     );
 
     let portfolio = standard_portfolio();
-    let envs = [
-        Environment::PORTABLE_QUIET,
-        Environment::PORTABLE_URBAN,
-        Environment::FIXED_PORTAL,
-        Environment::MOBILE_VEHICLE,
-    ];
-    let mut all_scorecards = Vec::new();
-
-    for env in &envs {
+    for env in Environment::all() {
         println!(
             "\n=== Deployment: {} (dwell = {:.0} s) ===",
             env.name, env.default_dwell_s
@@ -160,7 +229,7 @@ fn main() {
             "limit"
         );
         for v in &portfolio {
-            let sc = v.evaluate(env, env.default_dwell_s, 1_500);
+            let sc = v.evaluate(&env, env.default_dwell_s, 1_500);
             let vib_e = sc.noise.linear_vib_e.hypot(sc.noise.angular_vib_e);
             let max_tun = max_detection_depth_m(
                 sc.channel,
@@ -183,18 +252,21 @@ fn main() {
                 max_tun,
                 sc.noise.bottleneck()
             );
-            all_scorecards.push(sc);
         }
     }
+}
 
-    // 4. Gate 4 joint design optimization (Portable High-Tier Crossed-Bar, true all-up SWaP <= 18 kg)
-    println!("\n=== Gate 4 Joint Optimization (Portable Quiet, 60 s dwell, <= 18 kg true all-up SWaP) ===");
-    let opt = optimize_crossed_bar(
+fn run_gate4_opt() -> OptimizationResult {
+    optimize_crossed_bar(
         &CrossedBarTorsion::portable_fused_silica(),
         &Environment::PORTABLE_QUIET,
         60.0,
         &DesignConstraints::PORTABLE_HIGH_TIER,
-    );
+    )
+}
+
+fn print_optimize_reports(opt: &OptimizationResult) {
+    println!("\n=== Gate 4 Joint Optimization (Portable Quiet, 60 s dwell, <= 18 kg true all-up SWaP) ===");
     let b = &opt.baseline_scorecard;
     let o = &opt.optimized_scorecard;
     let d = &opt.optimized_design;
@@ -242,7 +314,6 @@ fn main() {
         det_10m.snr, det_10m.pd_at_pfa_1e4
     );
 
-    // 4b. Layer 2A: CortenForge 3D Tet10 FEM + MuJoCo + 6-DOF Parasitic Modes of Optimized Head
     println!("\n=== Layer 2A: CortenForge Tet10 FEM, MuJoCo & 6-DOF Modal Verification ===");
     let fem = validate_flexure_with_tet10_fem(10.0, 2.5, 0.5, &FUSED_SILICA);
     println!(
@@ -398,7 +469,7 @@ fn main() {
         let root_fem = validate_root_stress_with_tet10_fem(10.0, 2.5, 0.5, &FUSED_SILICA);
         println!("\n=== Diamond D6: 30g Transit Shock, PEEK Caging, Root Tet10 FEM & True SWaP ===");
         println!(
-            "  30g uncaged root stress = {:.0} MPa (SF={:.4} -> SNAPS) | PEEK caged = {:.1} MPa (SF={:.2}, stroke={:.3} mm < 0.425 mm)",
+            "  30g uncaged root stress = {:.0} MPa (SF={:.4} -> SNAPS) | caged = {:.1} MPa (SF={:.2}, stroke={:.3} mm < 0.425 mm)",
             sh.uncaged_peak_stress_mpa,
             sh.uncaged_safety_factor,
             sh.caged_peak_stress_mpa,
@@ -425,7 +496,7 @@ fn main() {
             d.chamber_inner_radius_mm(),
             ds.required_vacuum_pa,
         );
-        println!("\n=== Diamond D9: UHV Outgassing/NEG Lifetime, Silica Surface-Loss Q & Tilt Seismic ===");
+        println!("\n=== Diamond D9: Silica Surface-Loss Q, UHV/NEG Lifetime & Seismic Tilt-to-Horiz ===");
         println!(
             "  Gretarsson-Harry 65µm silica Q: flame-polished = {:.2e} vs as-cut ground = {:.0} ({:.0}x gain)",
             ds.q_surface_derived,
@@ -453,7 +524,7 @@ fn main() {
         );
     }
     if let Some(tr) = o.triaxial {
-        let inter = analyze_triaxial_inter_chamber_gravity(&opt.optimized_design);
+        let inter = analyze_triaxial_inter_chamber_gravity(d);
         println!("\n=== Diamond D8: True 3-Axis Cube-Corner Mount, Transverse-1g & Inter-Chamber Gravity ===");
         println!(
             "  Cube-corner tilt = {:.2}° (g_⊥ = {:.3} g) | flat-wise sag = {:.2} mm (CRASHES!) -> edge-wise sag = {:.3} mm (SF={:.2}, safe={})",
@@ -484,8 +555,253 @@ fn main() {
             inter.al6061_asym_drift_e_per_k
         );
     }
+}
 
-    // 5. Security 3D full-tensor inversion demo using the optimized instrument's real noise floor
+fn print_twin_reports(opt: &OptimizationResult) {
+    let d = &opt.optimized_design;
+    let o = &opt.optimized_scorecard;
+    let m6 = d.modal_6dof();
+
+    println!("\n=== Layer 3B: 4-DOF Closed-Loop MuJoCo Digital Twin (200 Hz PID+Notch + Nonlinear ES) ===");
+    let twin_cfg = DigitalTwinConfig {
+        bar_length_m: d.bar_length_m,
+        bar_mass_kg: d.bar_mass_kg(),
+        izz_kg_m2: d.bar_inertia_zz(),
+        iyy_kg_m2: d.principal_inertias()[1],
+        quadrupole_kg_m2: d.quadrupole_moment(),
+        kappa_mech_nm_rad: m6.kappa_total,
+        f0_hz: m6.f_torsion_hz,
+        q_eff: d.effective_q(),
+        f_para_hz: m6.min_parasitic_hz,
+        para_coupling: 1.0e-3,
+        bar1_raw_mismatch: 0.02,
+        enable_es_trim: true,
+        actuator: d.actuator,
+        dt_s: 0.005,
+    };
+    let twin_rep = run_closed_loop_twin(
+        &twin_cfg,
+        35.0,
+        |_| 10.48,
+        |t| {
+            1.0e-6
+                * ((2.0 * std::f64::consts::PI * 0.4 * t).sin()
+                    + (2.0 * std::f64::consts::PI * m6.min_parasitic_hz * t).sin())
+        },
+    )
+    .expect("MuJoCo digital twin run");
+    println!(
+        "  35 s live run (10.48 E tunnel + 1000 E shake @ 0.4 & {:.2} Hz + 2% raw mismatch):",
+        m6.min_parasitic_hz
+    );
+    println!(
+        "    Recovered = {:.3} E (RMS err = {:.4} E) | peak tip disp = {:.2e} m | trim Vb = {:.2} V | ctrl peak = {:.2e} V | stable = {}",
+        twin_rep.recovered_gradient_e,
+        twin_rep.settled_rms_error_e,
+        twin_rep.peak_tip_disp_m,
+        twin_rep.bar1_trim_v,
+        twin_rep.peak_ctrl_v,
+        twin_rep.stable
+    );
+
+    if let (Some(ds), Some(sv)) = (o.dissipation, o.servo) {
+        let mut st_base = twin_cfg;
+        st_base.dt_s = 0.01;
+        let q_solid = 1.0 / (1.0 / ds.q_structural + 1.0 / ds.q_ted_torsion);
+        let st_cfg = StochasticTwinConfig {
+            base: st_base,
+            q_solid,
+            damping: ds.combined_damping,
+            optics: d.optical_readout,
+            linear_mismatch: 1.0 / sv.derived_lin_cmrr,
+            dac_bits: 24,
+            dac_v_fs: 10.0,
+            online_trim_calibration: true,
+            n_samples: 8192,
+            seed: 0xD707_2026_0000_0001,
+        };
+        let st_rep =
+            run_stochastic_closed_loop_twin(&st_cfg, &Environment::PORTABLE_QUIET, 10.48)
+                .expect("stochastic MuJoCo digital twin");
+        println!(
+            "\n=== Diamond D7: Stochastic MuJoCo Twin (USGS NHNM + Brownian + D5 Optics + 24-bit DAC) ==="
+        );
+        println!(
+            "  Blind online trim cal: Vb = {:.3} V vs oracle {:.3} V (err {:.3}%) | 24-bit DAC LSB = {:.2} µV",
+            st_rep.calibrated_trim_v,
+            st_rep.oracle_trim_v,
+            st_rep.trim_cal_rel_err * 100.0,
+            st_rep.dac_lsb_uv
+        );
+        println!(
+            "  81.9 s stochastic run: recovered = {:.4} E (true 10.48) | Allan(2/5/10 s) = {:.4}/{:.4}/{:.4} E (analytic 5s = {:.4} E)",
+            st_rep.recovered_gradient_e,
+            st_rep.allan_2s_e,
+            st_rep.allan_5s_e,
+            st_rep.allan_10s_e,
+            st_rep.analytic_5s_e
+        );
+        println!(
+            "  Frequency-to-Time closure (0.05..0.25 Hz): Welch ASD = {:.4} vs analytic = {:.4} E/√Hz (ratio = {:.2}x, stable = {})",
+            st_rep.welch_band_asd_e_rthz,
+            st_rep.analytic_band_asd_e_rthz,
+            st_rep.asd_closure_ratio,
+            st_rep.stable
+        );
+    }
+
+    let ff_sim = verify_imu_feedforward_rls(
+        &GimbalImuSpec::NAV_GRADE_FTG,
+        0.1,
+        1000.0,
+        10.48,
+        0.015,
+        0xD120_2026_0000_0001,
+    );
+    println!("\n=== Diamond D12: Time-Domain QA-3000 IMU Linear Feedforward (RLS) ===");
+    println!(
+        "  raw RMS = {:.1} E -> comp = {:.3} E ({:.1} dB) | recovered = {:.4} E (true 10.48, c err = {:.3}%)",
+        ff_sim.raw_rms_e,
+        ff_sim.compensated_rms_e,
+        ff_sim.cancellation_db,
+        ff_sim.recovered_gradient_e,
+        ff_sim.coupling_est_rel_err * 100.0
+    );
+}
+
+fn print_fab_reports(opt: &OptimizationResult, fab_dir: Option<&Path>) {
+    println!("\n=== Layer 3A: Parametric CortenForge Fabrication BOM & Mesh Validation ===");
+    let (fab_rep, _) = build_fabrication_package(&opt.optimized_design);
+    println!(
+        "  {:<20} {:>3} {:>8} {:>9} {:>21} {:>8} {:>9}",
+        "part_id", "qty", "unit kg", "tot kg", "bbox (mm)", "tris", "mesh"
+    );
+    for p in &fab_rep.parts {
+        let status = if p.is_watertight && p.is_manifold {
+            "OK(wt/mf)"
+        } else {
+            "DEFECT"
+        };
+        println!(
+            "  {:<20} {:>3} {:>8.3} {:>9.3} {:>6.1}x{:>5.1}x{:>5.1} {:>8} {:>9}",
+            p.part_id,
+            p.qty,
+            p.unit_mass_kg,
+            p.total_mass_kg,
+            p.bbox_mm[0],
+            p.bbox_mm[1],
+            p.bbox_mm[2],
+            p.triangles,
+            status
+        );
+    }
+    println!(
+        "  BOM mech mass = {:.2} kg + {:.2} kg elec => All-Up = {:.2} kg | all_meshes_valid = {}",
+        fab_rep.total_bom_mass_kg,
+        fab_rep.electronics_payload_kg,
+        fab_rep.all_up_head_mass_kg,
+        fab_rep.all_meshes_valid
+    );
+    println!(
+        "  Clearances: elec={:.3} mm | wall={:.1} mm | endcap={:.1} mm | ch->sh1={:.1} mm | sh1->sh2={:.1} mm | bay-bay={:.1} mm (all_clear={})",
+        fab_rep.clearances.measured_electrode_gap_mm,
+        fab_rep.clearances.bob_to_chamber_wall_mm,
+        fab_rep.clearances.bar_to_endcap_mm,
+        fab_rep.clearances.chamber_to_inner_shield_mm,
+        fab_rep.clearances.inner_to_outer_shield_mm,
+        fab_rep.clearances.inter_bay_shield_clearance_mm,
+        fab_rep.clearances.all_clear
+    );
+    let d3 = analyze_assembly_self_gravity(&opt.optimized_design);
+    println!("\n=== Diamond D3: True 3D Solid-to-Solid Self-Gravity (Chamber + 0.85 mm Yokes -> 3D Bar) ===");
+    println!(
+        "  Integrated {} source x {} bar voxels | static bias = {:+.4} E (symmetric null)",
+        d3.source_voxels, d3.target_voxels, d3.static_bias_e
+    );
+    println!(
+        "  Near-field grav negative spring = {:+.2e} N·m/rad ({:.2e} of κ_mech) | 1 µm yoke offset = {:.3} E/µm",
+        d3.grav_spring_nm_rad, d3.grav_stiffness_fraction, d3.yoke_offset_e_per_um
+    );
+    println!(
+        "  Full 3D Invar-36 assembly asymmetric CTE drift = {:.5} E/mK ({:.5} E @ 2 mK field grad)",
+        d3.assembly_grad_drift_e_per_mk,
+        d3.assembly_grad_drift_e_per_mk * 2.0
+    );
+
+    let rag_ref = RotatingAccelerometer::ftg_precision();
+    let rag_sc_q = rag_ref.evaluate(&Environment::PORTABLE_QUIET, 60.0, 1_000);
+    let rag_sc_u = rag_ref.evaluate(&Environment::PORTABLE_URBAN, 60.0, 1_000);
+    let rag_sc_m = rag_ref.evaluate(&Environment::MOBILE_VEHICLE, 10.0, 1_000);
+    let rag_ph = rag_ref.rag_physics_report(&Environment::PORTABLE_URBAN, 60.0, 1.0e-3);
+    let rag_sg = analyze_rag_assembly_self_gravity(&rag_ref);
+    let rag_st = rag_ref.simulate_disk_stochastic_demod(
+        &Environment::PORTABLE_QUIET,
+        10.48,
+        1.0 / rag_sc_q.linear_cmrr_p95,
+        0xD10_2026_0000_0002,
+    );
+    let (rag_fab, _) = build_rag_fabrication_package(&rag_ref);
+    println!("\n=== Diamond D10+D10b: Hardened 3-Disk Umbrella RAG-FTG Physics, 3D Self-Grav & SWaP ===");
+    println!(
+        "  54.74° 1ω rebalance = {:.3} N/mass ({:.2} W coil heat) | k2 2ω rect bias = {:.0} E -> oven drift = {:.4} E",
+        rag_ph.rebalance_force_1w_n,
+        rag_ph.coil_joule_heat_w,
+        rag_ph.k2_rectification_bias_e,
+        rag_ph.k2_thermal_drift_e
+    );
+    println!(
+        "  Derived 1ω self-cal CMRR (no trim_factor): lin = {:.2e} | ang = {:.2e} | Si Q_tot = {:.2e}",
+        rag_ph.derived_lin_cmrr, rag_ph.derived_ang_cmrr, rag_ph.q_total_silicon
+    );
+    println!(
+        "  Dual 1.5 mm Mu-Metal S_B = {:.0} -> SUV spoof {:.2e} E (unshielded {:.1} E)",
+        rag_ph.shield_factor_sb, rag_ph.suv_mag_spoof_e, rag_ph.suv_mag_spoof_unshielded_e
+    );
+    println!(
+        "  3D Lumps RAG self-grav ({} vox): sym 2ω = {:.4} E | ovality = {:.2} E/mm | Invar drift = {:.5} E/mK",
+        rag_sg.source_voxels,
+        rag_sg.symmetric_2w_bias_e,
+        rag_sg.ovality_2w_e_per_mm,
+        rag_sg.housing_grad_drift_e_per_mk
+    );
+    println!(
+        "  Stochastic 2ω demod: recovered = {:.4} E (true 10.48) | k2 err = {:.1e} | 3ω mix err = {:.1e}",
+        rag_st.recovered_gxy_e,
+        (rag_st.measured_k2_bias_e / rag_st.analytic_k2_bias_e - 1.0).abs(),
+        (rag_st.measured_3w_heterodyne_e / rag_st.analytic_3w_heterodyne_e - 1.0).abs()
+    );
+    println!(
+        "  True 6-part CAD BOM = {:.2} kg + {:.2} kg elec => All-Up = {:.2} kg (all_valid={}) | Power = {:.1} W",
+        rag_fab.total_bom_mass_kg,
+        rag_fab.electronics_payload_kg,
+        rag_fab.all_up_head_mass_kg,
+        rag_fab.all_meshes_valid,
+        rag_ph.system_power_w
+    );
+    println!(
+        "  Hardened RAG floors (1ω/3ω heterodyne + g0*θ tilt): Quiet={:.3} E | Urban={:.3} E | Mobile(10s)={:.2} E",
+        rag_sc_q.noise.total_e, rag_sc_u.noise.total_e, rag_sc_m.noise.total_e
+    );
+
+    if let Some(dir) = fab_dir {
+        match export_fabrication_package(&opt.optimized_design, dir) {
+            Ok(rep) => println!(
+                "\nExported Layer 3A + D10b fabrication package ({} BOM parts STL+3MF + 3-chamber + RAG) to {}",
+                rep.parts.len(),
+                dir.display()
+            ),
+            Err(e) => {
+                eprintln!("Fabrication export failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+fn print_survey_reports(opt: &OptimizationResult) {
+    let o = &opt.optimized_scorecard;
+    let portfolio = standard_portfolio();
+
     println!("\n=== Full-Tensor 3D Tunnel Localization Demo (9 stations x 2 m spacing) ===");
     let true_x = 1.4;
     let true_depth = 8.5;
@@ -517,7 +833,6 @@ fn main() {
         inv.x_m, inv.depth_m, inv.implied_radius_m, inv.rms_residual_e, inv.iterations
     );
 
-    // 5b. Layer 2C: Clutter-Robust Joint Inversion + Fisher CRLB + GLRT False-Alarm Rejection
     println!("\n=== Layer 2C: Clutter-Robust Urban Survey (Tunnel + 1800 kg SUV + 200 E Wall Bg) ===");
     let urban_sc = opt
         .optimized_design
@@ -564,47 +879,8 @@ fn main() {
         cl_res.tunnel_radius_m,
         cl_res.crlb.sigma_radius_m
     );
-    println!(
-        "  SUV clutter separated = ({:+.2}, {:+.2}, {:+.2}) m, mass={:.0} kg (true 1800 kg) | Bg Γ_xx={:.1} E (true 180.0 E)",
-        cl_res.clutter.x_m,
-        cl_res.clutter.y_m,
-        cl_res.clutter.z_m,
-        cl_res.clutter.mass_kg,
-        cl_res.background_e[0]
-    );
-    // Clutter-only control (NO tunnel!)
-    let suv_only_st: Vec<TensorStation> = (-4..=4)
-        .map(|k| {
-            let pos = [k as f64 * 2.0, 0.0, 0.0];
-            let suv_e = point_mass(
-                &Point3::new(suv[0] * 1e3, suv[1] * 1e3, suv[2] * 1e3),
-                1800.0,
-                &Point3::new(pos[0] * 1e3, pos[1] * 1e3, pos[2] * 1e3),
-            )
-            .independent_e();
-            let mut m = [0.0; 5];
-            for idx in 0..5 {
-                m[idx] = suv_e[idx] + bg_wall[idx] + rng.normal() * urban_sigma;
-            }
-            TensorStation {
-                position_m: pos,
-                measured_e: m,
-            }
-        })
-        .collect();
-    let tn_res = invert_tunnel_and_clutter(
-        &suv_only_st,
-        [0.0, 5.0, -5000.0],
-        [-2.0, 2.4, 1.0, 1500.0],
-        urban_sigma,
-    );
-    println!(
-        "  Clutter-only control (NO tunnel): Verdict = {:?} (GLRT Δχ² = {:.1}, SUV mass = {:.0} kg)",
-        tn_res.threat, tn_res.glrt_delta_chi2, tn_res.clutter.mass_kg
-    );
 
-    // 5c. Layer 5A: 2D Areal Grid Unknown-Azimuth / Finite Tunnel & 5-Way Multi-Hypothesis GLRT
-    println!("\n=== Layer 5A: 2D Areal Grid Blind-Azimuth/Dip, Finite Endpoints & 5-Way BIC/GLRT ===");
+    println!("\n=== Layer 5A: 2D Areal Grid Blind-Azimuth/Dip, Finite Endpoints & 6-Way BIC/GLRT ===");
     let grid_pts = make_2d_grid_positions(5, 5, 3.0);
     let sigma_l5 = o.noise.total_e.max(0.02);
     let az_demo = 53.0_f64.to_radians();
@@ -639,8 +915,7 @@ fn main() {
             })
             .collect()
     };
-    let st_ang = build_grid(&angled_demo, &mut rng);
-    let mh_ang = classify_2d_survey(&st_ang, sigma_l5);
+    let mh_ang = classify_2d_survey(&build_grid(&angled_demo, &mut rng), sigma_l5);
     println!(
         "  53°/11° tunnel (5x5 grid, +200 E bg): Verdict = {:?} (P={:.4}) | est az={:.2}° dip={:.2}° z={:.2} m r={:.2} m",
         mh_ang.winner,
@@ -695,7 +970,6 @@ fn main() {
         fin_est.half_length_m
     );
 
-    // 5d. Layer 5B + Diamond D11: 3D Topographic Terrain Subtraction, Per-Material Margin, Tilt QA & Laplace Gate
     let ter_rep = run_border_terrain_benchmark(sigma_l5, 0x15B0_2026_0000_0001);
     println!(
         "\n=== Layer 5B: 3D CortenForge Terrain Subtraction (Berm + Ditch + Wall, {} voxels) ===",
@@ -726,7 +1000,6 @@ fn main() {
         ter_rep.lidar_10cm_dem_rms_e
     );
 
-    // 5e. Diamond D11: Field Survey QA (Tripod 3086 E Tilt, Laplace Closure Fault Gate, Per-Material +20% Wet-Soil Classifier)
     let tilt_rep = analyze_tripod_tilt_spec(0.017, 0.05, 1.5, 0xD110_2026_0000_0003);
     let h_cube = grad_core::triaxial::build_observation_matrix(
         &grad_core::triaxial::ChamberTriad::cube_corner_triads(),
@@ -795,215 +1068,9 @@ fn main() {
         cls_wet_clear.winner, cls_wet_clear.winner_posterior, cls_wet_clear.winning_soil_scale
     );
 
-    // 6. Layer 3B: Live 4-DOF Closed-Loop MuJoCo Digital Twin of the Gate 4 Optimized Head
-    println!("\n=== Layer 3B: 4-DOF Closed-Loop MuJoCo Digital Twin (200 Hz PID+Notch + Nonlinear ES) ===");
-    let twin_cfg = DigitalTwinConfig {
-        bar_length_m: d.bar_length_m,
-        bar_mass_kg: d.bar_mass_kg(),
-        izz_kg_m2: d.bar_inertia_zz(),
-        iyy_kg_m2: d.principal_inertias()[1],
-        quadrupole_kg_m2: d.quadrupole_moment(),
-        kappa_mech_nm_rad: m6.kappa_total,
-        f0_hz: m6.f_torsion_hz,
-        q_eff: d.effective_q(),
-        f_para_hz: m6.min_parasitic_hz,
-        para_coupling: 1.0e-3,
-        bar1_raw_mismatch: 0.02, // 2% raw machining mismatch trimmed live by nonlinear electrostatics!
-        enable_es_trim: true,
-        actuator: d.actuator,
-        dt_s: 0.005,
-    };
-    let twin_rep = run_closed_loop_twin(
-        &twin_cfg,
-        35.0,
-        |_| 10.48, // 10 m deep smuggling tunnel
-        |t| {
-            1.0e-6
-                * ((2.0 * std::f64::consts::PI * 0.4 * t).sin()
-                    + (2.0 * std::f64::consts::PI * m6.min_parasitic_hz * t).sin())
-        },
-    )
-    .expect("MuJoCo digital twin run");
-    println!(
-        "  35 s live run (10.48 E tunnel + 1000 E shake @ 0.4 & {:.2} Hz + 2% raw mismatch):",
-        m6.min_parasitic_hz
-    );
-    println!(
-        "    Recovered = {:.3} E (RMS err = {:.4} E) | peak tip disp = {:.2e} m | trim Vb = {:.2} V | ctrl peak = {:.2e} V | stable = {}",
-        twin_rep.recovered_gradient_e,
-        twin_rep.settled_rms_error_e,
-        twin_rep.peak_tip_disp_m,
-        twin_rep.bar1_trim_v,
-        twin_rep.peak_ctrl_v,
-        twin_rep.stable
-    );
-
-    // 6b. Diamond D7: Stochastic Closed-Loop MuJoCo Digital Twin (Frequency-to-Time Closure)
-    if let (Some(ds), Some(sv)) = (o.dissipation, o.servo) {
-        let mut st_base = twin_cfg;
-        st_base.dt_s = 0.01; // 100 Hz for 81.92 s stochastic run
-        let q_solid = 1.0 / (1.0 / ds.q_structural + 1.0 / ds.q_ted_torsion);
-        let st_cfg = StochasticTwinConfig {
-            base: st_base,
-            q_solid,
-            damping: ds.combined_damping,
-            optics: d.optical_readout,
-            linear_mismatch: 1.0 / sv.derived_lin_cmrr,
-            dac_bits: 24,
-            dac_v_fs: 10.0,
-            online_trim_calibration: true,
-            n_samples: 8192,
-            seed: 0xD707_2026_0000_0001,
-        };
-        let st_rep =
-            run_stochastic_closed_loop_twin(&st_cfg, &Environment::PORTABLE_QUIET, 10.48)
-                .expect("stochastic MuJoCo digital twin");
-        println!(
-            "\n=== Diamond D7: Stochastic MuJoCo Twin (USGS NHNM + Brownian + D5 Optics + 24-bit DAC) ==="
-        );
-        println!(
-            "  Blind online trim cal: Vb = {:.3} V vs oracle {:.3} V (err {:.3}%) | 24-bit DAC LSB = {:.2} µV",
-            st_rep.calibrated_trim_v,
-            st_rep.oracle_trim_v,
-            st_rep.trim_cal_rel_err * 100.0,
-            st_rep.dac_lsb_uv
-        );
-        println!(
-            "  81.9 s stochastic run: recovered = {:.4} E (true 10.48) | Allan(2/5/10 s) = {:.4}/{:.4}/{:.4} E (analytic 5s = {:.4} E)",
-            st_rep.recovered_gradient_e,
-            st_rep.allan_2s_e,
-            st_rep.allan_5s_e,
-            st_rep.allan_10s_e,
-            st_rep.analytic_5s_e
-        );
-        println!(
-            "  Frequency-to-Time closure (0.05..0.25 Hz): Welch ASD = {:.4} vs analytic = {:.4} E/√Hz (ratio = {:.2}x, stable = {})",
-            st_rep.welch_band_asd_e_rthz,
-            st_rep.analytic_band_asd_e_rthz,
-            st_rep.asd_closure_ratio,
-            st_rep.stable
-        );
-    }
-
-    // 7. Layer 3A: Parametric Fabrication BOM, Watertight Mesh Validation & Clearance Check
-    println!("\n=== Layer 3A: Parametric CortenForge Fabrication BOM & Mesh Validation ===");
-    let (fab_rep, _) = build_fabrication_package(&opt.optimized_design);
-    println!(
-        "  {:<20} {:>3} {:>8} {:>9} {:>21} {:>8} {:>9}",
-        "part_id", "qty", "unit kg", "tot kg", "bbox (mm)", "tris", "mesh"
-    );
-    for p in &fab_rep.parts {
-        let status = if p.is_watertight && p.is_manifold {
-            "OK(wt/mf)"
-        } else {
-            "DEFECT"
-        };
-        println!(
-            "  {:<20} {:>3} {:>8.3} {:>9.3} {:>6.1}x{:>5.1}x{:>5.1} {:>8} {:>9}",
-            p.part_id,
-            p.qty,
-            p.unit_mass_kg,
-            p.total_mass_kg,
-            p.bbox_mm[0],
-            p.bbox_mm[1],
-            p.bbox_mm[2],
-            p.triangles,
-            status
-        );
-    }
-    println!(
-        "  BOM mech mass = {:.2} kg + {:.2} kg elec => All-Up = {:.2} kg | all_meshes_valid = {}",
-        fab_rep.total_bom_mass_kg,
-        fab_rep.electronics_payload_kg,
-        fab_rep.all_up_head_mass_kg,
-        fab_rep.all_meshes_valid
-    );
-    println!(
-        "  Clearances: elec={:.3} mm | wall={:.1} mm | endcap={:.1} mm | ch->sh1={:.1} mm | sh1->sh2={:.1} mm | bay-bay={:.1} mm (all_clear={})",
-        fab_rep.clearances.measured_electrode_gap_mm,
-        fab_rep.clearances.bob_to_chamber_wall_mm,
-        fab_rep.clearances.bar_to_endcap_mm,
-        fab_rep.clearances.chamber_to_inner_shield_mm,
-        fab_rep.clearances.inner_to_outer_shield_mm,
-        fab_rep.clearances.inter_bay_shield_clearance_mm,
-        fab_rep.clearances.all_clear
-    );
-    let d3 = analyze_assembly_self_gravity(&opt.optimized_design);
-    println!("\n=== Diamond D3: True 3D Solid-to-Solid Self-Gravity (Chamber + 0.85 mm Yokes -> 3D Bar) ===");
-    println!(
-        "  Integrated {} source x {} bar voxels | static bias = {:+.4} E (symmetric null)",
-        d3.source_voxels, d3.target_voxels, d3.static_bias_e
-    );
-    println!(
-        "  Near-field grav negative spring = {:+.2e} N·m/rad ({:.2e} of κ_mech) | 1 µm yoke offset = {:.3} E/µm",
-        d3.grav_spring_nm_rad, d3.grav_stiffness_fraction, d3.yoke_offset_e_per_um
-    );
-    println!(
-        "  Full 3D Invar-36 assembly asymmetric CTE drift = {:.5} E/mK ({:.5} E @ 2 mK field grad)",
-        d3.assembly_grad_drift_e_per_mk,
-        d3.assembly_grad_drift_e_per_mk * 2.0
-    );
-
-    // 7b. Diamond D10: Hardened 3-Disk Umbrella RAG-FTG Physics, Stochastic 2ω Demod & 6-Part CAD SWaP
-    let rag_ref = RotatingAccelerometer::ftg_precision();
-    let rag_sc_q = rag_ref.evaluate(&Environment::PORTABLE_QUIET, 60.0, 1_000);
-    let rag_sc_u = rag_ref.evaluate(&Environment::PORTABLE_URBAN, 60.0, 1_000);
-    let rag_sc_m = rag_ref.evaluate(&Environment::MOBILE_VEHICLE, 10.0, 1_000);
-    let rag_ph = rag_ref.rag_physics_report(&Environment::PORTABLE_URBAN, 60.0, 1.0e-3);
-    let rag_sg = analyze_rag_assembly_self_gravity(&rag_ref);
-    let rag_st = rag_ref.simulate_disk_stochastic_demod(
-        &Environment::PORTABLE_QUIET,
-        10.48,
-        1.0 / rag_sc_q.linear_cmrr_p95,
-        0xD10_2026_0000_0002,
-    );
-    let (rag_fab, _) = build_rag_fabrication_package(&rag_ref);
-    println!("\n=== Diamond D10+D10b: Hardened 3-Disk Umbrella RAG-FTG Physics, 3D Self-Grav & SWaP ===");
-    println!(
-        "  54.74° 1ω rebalance = {:.3} N/mass ({:.2} W coil heat) | k2 2ω rect bias = {:.0} E -> oven drift = {:.4} E",
-        rag_ph.rebalance_force_1w_n,
-        rag_ph.coil_joule_heat_w,
-        rag_ph.k2_rectification_bias_e,
-        rag_ph.k2_thermal_drift_e
-    );
-    println!(
-        "  Derived 1ω self-cal CMRR (no trim_factor): lin = {:.2e} | ang = {:.2e} | Si Q_tot = {:.2e}",
-        rag_ph.derived_lin_cmrr, rag_ph.derived_ang_cmrr, rag_ph.q_total_silicon
-    );
-    println!(
-        "  Dual 1.5 mm Mu-Metal S_B = {:.0} -> SUV spoof {:.2e} E (unshielded {:.1} E)",
-        rag_ph.shield_factor_sb, rag_ph.suv_mag_spoof_e, rag_ph.suv_mag_spoof_unshielded_e
-    );
-    println!(
-        "  3D Lumps RAG self-grav ({} vox): sym 2ω = {:.4} E | ovality = {:.2} E/mm | Invar drift = {:.5} E/mK",
-        rag_sg.source_voxels,
-        rag_sg.symmetric_2w_bias_e,
-        rag_sg.ovality_2w_e_per_mm,
-        rag_sg.housing_grad_drift_e_per_mk
-    );
-    println!(
-        "  Stochastic 2ω demod: recovered = {:.4} E (true 10.48) | k2 err = {:.1e} | 3ω mix err = {:.1e}",
-        rag_st.recovered_gxy_e,
-        (rag_st.measured_k2_bias_e / rag_st.analytic_k2_bias_e - 1.0).abs(),
-        (rag_st.measured_3w_heterodyne_e / rag_st.analytic_3w_heterodyne_e - 1.0).abs()
-    );
-    println!(
-        "  True 6-part CAD BOM = {:.2} kg + {:.2} kg elec => All-Up = {:.2} kg (all_valid={}) | Power = {:.1} W",
-        rag_fab.total_bom_mass_kg,
-        rag_fab.electronics_payload_kg,
-        rag_fab.all_up_head_mass_kg,
-        rag_fab.all_meshes_valid,
-        rag_ph.system_power_w
-    );
-    println!(
-        "  Hardened RAG floors (1ω/3ω heterodyne + g0*θ tilt): Quiet={:.3} E | Urban={:.3} E | Mobile(10s)={:.2} E",
-        rag_sc_q.noise.total_e, rag_sc_u.noise.total_e, rag_sc_m.noise.total_e
-    );
-
-    // 8. Layer 4B + 5B: 100 m Border-Corridor Mission Sweep Comparison (D8 gzz gain + Multi-Env)
     let survey = SurveySpec::BORDER_100M_10M_DEEP;
     println!(
-        "\n=== Layer 4B+5B: 100 m Security Corridor Sweep Plan (D8 6->5 gain, 10 m deep 2 m tunnel, >=5σ, <=0.25 m 1σ) ==="
+        "\n=== Layer 4B+5B+D11: 100 m Security Corridor Sweep Plan (Exact HᵀH GLS, 10 m deep 2 m tunnel, >=5σ, <=0.25 m 1σ) ==="
     );
     println!(
         "  {:<20} {:>7} {:>5} {:>5} {:>4} {:>6} {:>7} {:>7} {:>7} {:>8} {:>4}",
@@ -1059,25 +1126,8 @@ fn main() {
         );
     }
 
-    // 8b. Diamond D12: Mobile Stabilized Gyro-Gimbal + IMU Feedforward Trade (1.0 m/s Continuous Drive-By)
-    let ff_sim = verify_imu_feedforward_rls(
-        &GimbalImuSpec::NAV_GRADE_FTG,
-        0.1,
-        1000.0,
-        10.48,
-        0.015,
-        0xD120_2026_0000_0001,
-    );
     println!(
         "\n=== Diamond D12: Mobile Gimbal + IMU Feedforward (1.0 m/s Drive-By Screening, 1.7 min, >=5σ, <=1.25 m cue) ==="
-    );
-    println!(
-        "  Time-domain QA-3000 RLS feedforward: raw RMS = {:.1} E -> comp = {:.3} E ({:.1} dB) | recovered = {:.4} E (true 10.48, c err = {:.3}%)",
-        ff_sim.raw_rms_e,
-        ff_sim.compensated_rms_e,
-        ff_sim.cancellation_db,
-        ff_sim.recovered_gradient_e,
-        ff_sim.coupling_est_rel_err * 100.0
     );
     println!(
         "  {:<18} {:<15} {:>7} {:>6} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}",
@@ -1111,30 +1161,71 @@ fn main() {
             );
         }
     }
+}
 
-    if let Some(dir) = fab_dir {
-        match export_fabrication_package(&opt.optimized_design, &dir) {
-            Ok(rep) => println!(
-                "\nExported Layer 3A fabrication package ({} BOM parts STL+3MF + cutaway + bom.json) to {}",
-                rep.parts.len(),
-                dir.display()
-            ),
-            Err(e) => {
-                eprintln!("Fabrication export failed: {e}");
-                std::process::exit(1);
+fn cmd_report(out_dir: &Path) {
+    println!("Building full D1–D12 + L5A–L5B engineering report bundle...");
+    let report = build_full_engineering_report(true);
+    if !report.checks.all_passed {
+        eprintln!(
+            "ABORT: only {}/{} physics checks passed.",
+            report.checks.passed, report.checks.total
+        );
+        std::process::exit(1);
+    }
+    match write_report_bundle(&report, out_dir) {
+        Ok(files) => {
+            println!(
+                "Wrote complete engineering bundle ({}/{} checks passed) to {}:",
+                report.checks.passed,
+                report.checks.total,
+                out_dir.display()
+            );
+            for f in files {
+                println!("  - {}", out_dir.join(f).display());
             }
         }
+        Err(e) => {
+            eprintln!("Report export failed: {e}");
+            std::process::exit(1);
+        }
     }
+}
 
-    if let Some(path) = json_path {
-        let payload = serde_json::json!({
-            "scorecards": all_scorecards,
-            "gate4_optimization": opt,
-            "inversion_demo": inv,
-        });
-        std::fs::write(&path, serde_json::to_string_pretty(&payload).unwrap())
-            .expect("write json report");
-        println!("\nWrote JSON report to {}", path.display());
+fn cmd_all(args: &[String]) {
+    let json_path = flag_value(args, "--json").map(PathBuf::from);
+    let stl_dir = flag_value(args, "--stl").map(PathBuf::from);
+    let fab_dir = flag_value(args, "--fab").map(PathBuf::from);
+    let plots_dir = flag_value(args, "--plots").map(PathBuf::from);
+
+    cmd_check();
+    cmd_trade();
+    let opt = run_gate4_opt();
+    print_optimize_reports(&opt);
+    print_survey_reports(&opt);
+    print_twin_reports(&opt);
+    print_fab_reports(&opt, fab_dir.as_deref());
+
+    if json_path.is_some() || plots_dir.is_some() {
+        let rep = build_full_engineering_report(false);
+        if let Some(path) = json_path {
+            let json = serde_json::to_string_pretty(&rep).expect("serialize JSON report");
+            std::fs::write(&path, json).expect("write JSON report");
+            println!("\nWrote complete D1–D12 JSON report to {}", path.display());
+        }
+        if let Some(dir) = plots_dir {
+            match write_report_bundle(&rep, &dir) {
+                Ok(files) => println!(
+                    "\nWrote engineering plots & report bundle ({} files) to {}",
+                    files.len(),
+                    dir.display()
+                ),
+                Err(e) => {
+                    eprintln!("Plot export failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
     }
 
     if let Some(dir) = stl_dir {
