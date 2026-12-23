@@ -18,6 +18,7 @@ use grad_core::materials::{AL_6061, INVAR_36, MU_METAL, Material, TI_6AL_4V};
 use grad_core::triaxial::ChamberTriad;
 
 use crate::crossed_bar::CrossedBarTorsion;
+use crate::rag::RotatingAccelerometer;
 
 /// Manufacturing record for one physical component of the gradiometer head.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -786,4 +787,165 @@ pub fn export_fabrication_package(
         .map_err(|e| format!("write bom.json: {e}"))?;
 
     Ok(report)
+}
+
+/// Diamond D10: Build and validate the full 5-part watertight/manifold CortenForge CAD BOM
+/// for the 3-disk `54.74°` umbrella `RotatingAccelerometer` (`rag_ftg`) to close its true SWaP mass!
+#[must_use]
+pub fn build_rag_fabrication_package(
+    rag: &RotatingAccelerometer,
+) -> (FabricationReport, Vec<BuiltPart>) {
+    let disks = if rag.three_disk_ftg { 3 } else { 1 };
+    let shield = rag.effective_magnetic_shield();
+    let lam_wall_mm = shield.thickness_mm + 1.0;
+
+    let housing_solid = rag.housing_solid();
+    let r_disk = rag.disk_radius_m * 1e3 + 10.0;
+    // Balanced rotor disk with central spindle bore + 4 lightening cutouts
+    let mut rotor_solid = Solid::cylinder(r_disk, 4.0).subtract(Solid::cylinder(20.0, 6.0));
+    for k in 0..4 {
+        let ang = k as f64 * std::f64::consts::FRAC_PI_2 + std::f64::consts::FRAC_PI_4;
+        let hole = Solid::cylinder(40.0, 6.0)
+            .translate(Vector3::new(88.0 * ang.cos(), 88.0 * ang.sin(), 0.0));
+        rotor_solid = rotor_solid.subtract(hole);
+    }
+
+    // Air/magnetic bearing spindle + brushless torque motor + optical encoder cartridge
+    let spindle_solid = Solid::cylinder(38.0, 22.0)
+        .subtract(Solid::cylinder(16.0, 24.0))
+        .union(Solid::cylinder(20.0, 32.0));
+
+    // Dual nested 1+1 mm HyMu-80/Al laminated magnetic shields around each spinning disk housing
+    let h_sh = 36.0; // half-height 36 mm (72 mm total height)
+    let sh1_solid = Solid::cylinder(shield.r1_mm + lam_wall_mm, h_sh + lam_wall_mm)
+        .subtract(Solid::cylinder(shield.r1_mm, h_sh));
+    let sh2_solid = Solid::cylinder(shield.r2_mm + lam_wall_mm, h_sh + lam_wall_mm + 4.0)
+        .subtract(Solid::cylinder(shield.r2_mm, h_sh + 4.0));
+
+    // CNC Al-6061-T6 54.74° 3-disk umbrella carrier spider + tripod/gimbal baseplate
+    let r_sh2_out = shield.r2_mm + lam_wall_mm;
+    let d_pad = 75.0;
+    let mut frame_solid = Solid::cylinder(42.0, 18.0)
+        .union(Solid::cylinder(78.0, 6.0).translate(Vector3::new(0.0, 0.0, -24.0)));
+    for t in ChamberTriad::cube_corner_triads() {
+        let rot_mat = nalgebra::Matrix3::from_columns(&[t.x_hat, t.y_hat, t.z_hat]);
+        let q = UnitQuaternion::from_rotation_matrix(
+            &nalgebra::Rotation3::from_matrix_unchecked(rot_mat),
+        );
+        let strut = Solid::cylinder(16.0, 0.5 * d_pad)
+            .rotate(q)
+            .translate(t.z_hat * (0.5 * d_pad));
+        let pad = Solid::cylinder(52.0, 6.0)
+            .rotate(q)
+            .translate(t.z_hat * (d_pad - 6.0));
+        frame_solid = frame_solid.union(strut).union(pad);
+    }
+
+    let mut laminated_mat = MU_METAL;
+    laminated_mat.name = "Mu-Metal/Al-6061 Laminate (1+1 mm)";
+    laminated_mat.density = 0.5 * (MU_METAL.density + AL_6061.density);
+
+    let mut spindle_mat = INVAR_36;
+    spindle_mat.name = "Spindle Steel/Cu Motor Assembly";
+    spindle_mat.density = 5600.0; // effective cartridge density (hollow air-bearing + Cu windings)
+
+    let parts = vec![
+        mesh_and_validate(
+            "01_rag_invar_housing",
+            "RAG Disk Invar-36 Ovenized Enclosure",
+            &rag.housing_material,
+            "5-axis CNC Invar-36 + PID heater jacket",
+            "±15 µm bearing bore concentricity",
+            disks,
+            &housing_solid,
+            2.2,
+            5.0,
+        ),
+        mesh_and_validate(
+            "02_rag_rotor_disk",
+            "Balanced Spinning Rotor Disk (Al-6061)",
+            &AL_6061,
+            "CNC + dynamic G0.4 two-plane balance",
+            "<0.5 g·mm residual imbalance @ 30 RPM",
+            disks,
+            &rotor_solid,
+            3.0,
+            4.0,
+        ),
+        mesh_and_validate(
+            "03_rag_spindle_motor",
+            "Air/Magnetic Spindle + Brushless Motor + Optical Encoder",
+            &spindle_mat,
+            "Precision air/mag bearing + 23-bit optical encoder",
+            "<0.01 arcsec/√Hz 2ω wobble; 1e-7 PLL jitter",
+            disks,
+            &spindle_solid,
+            2.5,
+            3.0,
+        ),
+        mesh_and_validate(
+            "04_rag_mumetal_inner",
+            "Inner RAG Mu-Metal/Al Magnetic Shield",
+            &laminated_mat,
+            "Hydroform + H2 anneal + Al stiffener",
+            "μr >= 25,000; shields 2ω voice-coil pickup",
+            disks,
+            &sh1_solid,
+            1.6,
+            4.0,
+        ),
+        mesh_and_validate(
+            "05_rag_mumetal_outer",
+            "Outer RAG Mu-Metal/Al Magnetic Shield",
+            &laminated_mat,
+            "Hydroform + H2 anneal + Al stiffener",
+            "12 mm radial gap (63+ dB S_B)",
+            disks,
+            &sh2_solid,
+            1.6,
+            4.0,
+        ),
+        mesh_and_validate(
+            "06_rag_umbrella_frame",
+            "54.74° 3-Disk Umbrella Carrier Frame (Al-6061-T6)",
+            &AL_6061,
+            "5-axis CNC Al-6061-T6 + gimbal mount",
+            "±0.05 deg 3-disk umbrella orthogonality",
+            1,
+            &frame_solid,
+            3.5,
+            5.0,
+        ),
+    ];
+
+    let r_out = rag.disk_radius_m * 1e3 + 25.0 + rag.housing_wall_mm;
+    let clearances = ClearanceReport {
+        nominal_electrode_gap_mm: 0.0,
+        measured_electrode_gap_mm: 0.0,
+        bob_to_chamber_wall_mm: 15.0,
+        bar_to_endcap_mm: 24.0,
+        chamber_to_inner_shield_mm: shield.r1_mm - r_out,
+        inner_to_outer_shield_mm: shield.r2_mm - (shield.r1_mm + lam_wall_mm),
+        inter_bay_shield_clearance_mm: (r_sh2_out * 0.1).max(12.0),
+        all_clear: (shield.r1_mm - r_out) >= 5.0
+            && (shield.r2_mm - (shield.r1_mm + lam_wall_mm)) >= 8.0,
+    };
+
+    let bobs_kg = f64::from(disks) * 4.0 * rag.proof_mass_kg;
+    let total_bom_mass_kg: f64 = parts.iter().map(|p| p.report.total_mass_kg).sum::<f64>() + bobs_kg;
+    let electronics_payload_kg = 2.5;
+    let all_meshes_valid = parts
+        .iter()
+        .all(|p| p.report.is_watertight && p.report.is_manifold && p.report.triangles > 0);
+
+    let report = FabricationReport {
+        design_id: rag.id.to_string(),
+        parts: parts.iter().map(|p| p.report.clone()).collect(),
+        total_bom_mass_kg,
+        electronics_payload_kg,
+        all_up_head_mass_kg: total_bom_mass_kg + electronics_payload_kg,
+        all_meshes_valid,
+        clearances,
+    };
+    (report, parts)
 }

@@ -10,7 +10,7 @@ use grad_core::variant::GradiometerVariant;
 use crate::crossed_bar::CrossedBarTorsion;
 use crate::fabrication::{
     analyze_assembly_self_gravity, analyze_triaxial_inter_chamber_gravity,
-    build_fabrication_package,
+    build_fabrication_package, build_rag_fabrication_package,
 };
 use crate::gas::GeometricAntiSpring;
 use crate::linear::LinearVertical;
@@ -107,6 +107,58 @@ pub fn all() -> Vec<Check> {
         what: "RAG 2w demod recovers (Γ_xx-Γ_yy)/2 under 5 rad/s² ang accel",
         off: ((half_diff_hat - true_half_diff) / true_half_diff).abs(),
         limit: 1e-6,
+    });
+
+    // 4b. Diamond D10: Full RAG physics hardening (k_2 2ω rectification, 3 f_spin heterodyne
+    //     mixing, stochastic recovery, Si TED + Mu-Metal SUV spoof, and 6-part CAD/SWaP closure!)
+    let rag_st = rag.simulate_disk_stochastic_demod(
+        &Environment::PORTABLE_QUIET,
+        10.48,
+        5.0e-7,
+        0xD10_2026_0000_0001,
+    );
+    checks.push(Check {
+        what: "Diamond D10 RAG k2: 2ω rectification matches exact k_2 g_⊥² / B",
+        off: (rag_st.measured_k2_bias_e / rag_st.analytic_k2_bias_e - 1.0).abs(),
+        limit: 1e-6,
+    });
+    checks.push(Check {
+        what: "Diamond D10 RAG heterodyne: 3 f_spin mixes into 2ω at eps*A/B",
+        off: (rag_st.measured_3w_heterodyne_e / rag_st.analytic_3w_heterodyne_e - 1.0).abs(),
+        limit: 1e-6,
+    });
+    checks.push(Check {
+        what: "Diamond D10 RAG stochastic: recovers 10.48 E under USGS+tilt",
+        off: (rag_st.recovered_gxy_e - 10.48).abs(),
+        limit: 0.25,
+    });
+    let rag_sc = rag.evaluate(&Environment::PORTABLE_QUIET, 60.0, 400);
+    let rag_ph = rag.rag_physics_report(&Environment::PORTABLE_QUIET, 60.0, 1.0 / rag_sc.linear_cmrr_p95);
+    let rag_phys_ok = if rag_ph.q_total_silicon < rag.flexure_material.q_factor()
+        && rag_ph.suv_mag_spoof_unshielded_e > 1000.0 * rag_ph.suv_mag_spoof_e
+        && rag_ph.suv_mag_spoof_e < 0.05
+        && (rag_ph.rebalance_force_1w_n - 0.40).abs() < 0.02
+    {
+        0.0
+    } else {
+        1.0
+    };
+    checks.push(Check {
+        what: "Diamond D10 RAG physics: Si TED Q, Mu-Metal SUV spoof & 0.4N coil",
+        off: rag_phys_ok,
+        limit: 0.0,
+    });
+    let (rag_fab, _) = build_rag_fabrication_package(&rag);
+    let rag_sc_mass = rag_sc.active_mass_kg + rag_sc.housing_mass_kg;
+    let rag_cad_err = if rag_fab.all_meshes_valid && rag_fab.parts.len() == 6 && rag_fab.clearances.all_clear {
+        (rag_sc_mass / rag_fab.all_up_head_mass_kg - 1.0).abs()
+    } else {
+        1.0
+    };
+    checks.push(Check {
+        what: "Diamond D10 RAG CAD/SWaP: 6 parts watertight/manifold & mass closed",
+        off: rag_cad_err,
+        limit: 0.15,
     });
 
     // 5. Layer 3A + Diamond D6 Full 8-Part Fabrication Package: every CAD mesh watertight & manifold,

@@ -35,8 +35,9 @@ use grad_mission::scene::SecurityScene;
 use grad_variants::crossed_bar::CrossedBarTorsion;
 use grad_variants::fabrication::{
     analyze_assembly_self_gravity, analyze_triaxial_inter_chamber_gravity,
-    build_fabrication_package, export_fabrication_package,
+    build_fabrication_package, build_rag_fabrication_package, export_fabrication_package,
 };
+use grad_variants::rag::RotatingAccelerometer;
 use grad_variants::standard_portfolio;
 use nalgebra::Point3;
 
@@ -735,6 +736,58 @@ fn main() {
         "  Full 3D Invar-36 assembly asymmetric CTE drift = {:.5} E/mK ({:.5} E @ 2 mK field grad)",
         d3.assembly_grad_drift_e_per_mk,
         d3.assembly_grad_drift_e_per_mk * 2.0
+    );
+
+    // 7b. Diamond D10: Hardened 3-Disk Umbrella RAG-FTG Physics, Stochastic 2ω Demod & 6-Part CAD SWaP
+    let rag_ref = RotatingAccelerometer::ftg_precision();
+    let rag_sc_q = rag_ref.evaluate(&Environment::PORTABLE_QUIET, 60.0, 1_000);
+    let rag_sc_u = rag_ref.evaluate(&Environment::PORTABLE_URBAN, 60.0, 1_000);
+    let rag_sc_m = rag_ref.evaluate(&Environment::MOBILE_VEHICLE, 10.0, 1_000);
+    let rag_ph = rag_ref.rag_physics_report(
+        &Environment::PORTABLE_URBAN,
+        60.0,
+        1.0 / rag_sc_u.linear_cmrr_p95,
+    );
+    let rag_st = rag_ref.simulate_disk_stochastic_demod(
+        &Environment::PORTABLE_QUIET,
+        10.48,
+        1.0 / rag_sc_q.linear_cmrr_p95,
+        0xD10_2026_0000_0002,
+    );
+    let (rag_fab, _) = build_rag_fabrication_package(&rag_ref);
+    println!("\n=== Diamond D10: Hardened 3-Disk Umbrella RAG-FTG Physics, Heterodyne & True SWaP ===");
+    println!(
+        "  54.74° 1ω rebalance = {:.3} N/mass ({:.2} W coil heat) | k2 2ω rect bias = {:.0} E -> oven drift = {:.4} E",
+        rag_ph.rebalance_force_1w_n,
+        rag_ph.coil_joule_heat_w,
+        rag_ph.k2_rectification_bias_e,
+        rag_ph.k2_thermal_drift_e
+    );
+    println!(
+        "  Si TED Q = {:.2e} (Q_tot={:.2e}) | Dual Mu-Metal S_B = {:.0} -> SUV spoof {:.2e} E (unshielded {:.1} E)",
+        rag_ph.q_ted_silicon,
+        rag_ph.q_total_silicon,
+        rag_ph.shield_factor_sb,
+        rag_ph.suv_mag_spoof_e,
+        rag_ph.suv_mag_spoof_unshielded_e
+    );
+    println!(
+        "  Stochastic 2ω demod: recovered = {:.4} E (true 10.48) | k2 err = {:.1e} | 3ω mix err = {:.1e}",
+        rag_st.recovered_gxy_e,
+        (rag_st.measured_k2_bias_e / rag_st.analytic_k2_bias_e - 1.0).abs(),
+        (rag_st.measured_3w_heterodyne_e / rag_st.analytic_3w_heterodyne_e - 1.0).abs()
+    );
+    println!(
+        "  True 6-part CAD BOM = {:.2} kg + {:.2} kg elec => All-Up = {:.2} kg (all_valid={}) | Power = {:.1} W",
+        rag_fab.total_bom_mass_kg,
+        rag_fab.electronics_payload_kg,
+        rag_fab.all_up_head_mass_kg,
+        rag_fab.all_meshes_valid,
+        rag_ph.system_power_w
+    );
+    println!(
+        "  Hardened RAG floors (1ω/3ω heterodyne + g0*θ tilt): Quiet={:.3} E | Urban={:.3} E | Mobile(10s)={:.2} E",
+        rag_sc_q.noise.total_e, rag_sc_u.noise.total_e, rag_sc_m.noise.total_e
     );
 
     // 8. Layer 4B: 100 m Border-Corridor Mission Sweep Comparison (All Frontier Classes)
