@@ -5,9 +5,9 @@ targeting security void, tunnel, hidden-room, and shielded-mass detection, model
 [CortenForge](https://github.com/via-balaena/CortenForge) 0.10.0.
 
 ```
-cargo test --workspace                            # 99/99 verified physics, FEM, MuJoCo, servo, TED/vacuum, EM, 3D self-grav, USGS seismic, optics/thermal, shock & 8-part CAD checks
+cargo test --workspace                            # 104/104 verified physics, FEM, stochastic MuJoCo, servo, TED/vacuum, EM, 3D self-grav, USGS seismic, optics/thermal, shock & 8-part CAD checks
 cargo clippy --workspace --all-targets -- -D warnings  # zero-warning CI gate
-cargo run                                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–4B + D1–D6
+cargo run                                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–4B + D1–D7
 cargo run -- --json report.json                   # export machine-readable scorecard + optimization JSON
 cargo run -- --fab out_fab/                       # export watertight STL + 3MF BOM parts, cutaway assembly & bom.json
 ```
@@ -28,7 +28,7 @@ cargo run -- --fab out_fab/                       # export watertight STL + 3MF 
   6. `superconducting` — Cryogenic 4.2 K Niobium + DC-SQUID Superconducting SGG (Paik/Moody class)
 - **`crates/grad-mission`**: 3D security scenes, Neyman-Pearson detection, clutter-robust VarPro 3D full-tensor inversion + Fisher/CRLB + GLRT threat classifier, Gate 4 optimizer, and 100 m security corridor survey planner.
 
-## Key Results (`cargo run`, 2026-12-22, 99/99 physics checks passing, USGS NHNM + D5 Optics/Thermal + D6 True SWaP)
+## Key Results (`cargo run`, 2026-12-22, 104/104 physics checks passing, D1–D7 Foundation Closed)
 
 ### 100 m Border-Corridor Sweep (10 m deep 2 m tunnel, >=5σ worst-case, <=0.25 m depth 1σ)
 

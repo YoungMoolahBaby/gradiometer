@@ -21,7 +21,9 @@ use grad_core::materials::FUSED_SILICA;
 use grad_core::seismic::{nhnm_asd, nlnm_asd};
 use grad_core::thermal::{ThermalEnclosureSpec, analyze_crossed_bar_thermal};
 use grad_core::tolerance::Rng;
-use grad_core::twin::{DigitalTwinConfig, run_closed_loop_twin};
+use grad_core::twin::{
+    DigitalTwinConfig, StochasticTwinConfig, run_closed_loop_twin, run_stochastic_closed_loop_twin,
+};
 use grad_core::variant::{GradiometerVariant, export_solid_stl};
 use grad_mission::clutter::invert_tunnel_and_clutter;
 use grad_mission::detection::{evaluate_detection, max_detection_depth_m};
@@ -561,6 +563,53 @@ fn main() {
         twin_rep.peak_ctrl_v,
         twin_rep.stable
     );
+
+    // 6b. Diamond D7: Stochastic Closed-Loop MuJoCo Digital Twin (Frequency-to-Time Closure)
+    if let (Some(ds), Some(sv)) = (o.dissipation, o.servo) {
+        let mut st_base = twin_cfg;
+        st_base.dt_s = 0.01; // 100 Hz for 81.92 s stochastic run
+        let q_solid = 1.0 / (1.0 / ds.q_structural + 1.0 / ds.q_ted_torsion);
+        let st_cfg = StochasticTwinConfig {
+            base: st_base,
+            q_solid,
+            damping: ds.combined_damping,
+            optics: d.optical_readout,
+            linear_mismatch: 1.0 / sv.derived_lin_cmrr,
+            dac_bits: 24,
+            dac_v_fs: 10.0,
+            online_trim_calibration: true,
+            n_samples: 8192,
+            seed: 0xD707_2026_0000_0001,
+        };
+        let st_rep =
+            run_stochastic_closed_loop_twin(&st_cfg, &Environment::PORTABLE_QUIET, 10.48)
+                .expect("stochastic MuJoCo digital twin");
+        println!(
+            "\n=== Diamond D7: Stochastic MuJoCo Twin (USGS NHNM + Brownian + D5 Optics + 24-bit DAC) ==="
+        );
+        println!(
+            "  Blind online trim cal: Vb = {:.3} V vs oracle {:.3} V (err {:.3}%) | 24-bit DAC LSB = {:.2} µV",
+            st_rep.calibrated_trim_v,
+            st_rep.oracle_trim_v,
+            st_rep.trim_cal_rel_err * 100.0,
+            st_rep.dac_lsb_uv
+        );
+        println!(
+            "  81.9 s stochastic run: recovered = {:.4} E (true 10.48) | Allan(2/5/10 s) = {:.4}/{:.4}/{:.4} E (analytic 5s = {:.4} E)",
+            st_rep.recovered_gradient_e,
+            st_rep.allan_2s_e,
+            st_rep.allan_5s_e,
+            st_rep.allan_10s_e,
+            st_rep.analytic_5s_e
+        );
+        println!(
+            "  Frequency-to-Time closure (0.05..0.25 Hz): Welch ASD = {:.4} vs analytic = {:.4} E/√Hz (ratio = {:.2}x, stable = {})",
+            st_rep.welch_band_asd_e_rthz,
+            st_rep.analytic_band_asd_e_rthz,
+            st_rep.asd_closure_ratio,
+            st_rep.stable
+        );
+    }
 
     // 7. Layer 3A: Parametric Fabrication BOM, Watertight Mesh Validation & Clearance Check
     println!("\n=== Layer 3A: Parametric CortenForge Fabrication BOM & Mesh Validation ===");

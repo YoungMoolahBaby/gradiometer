@@ -41,7 +41,11 @@ use crate::thermal::{
     thermal_cascade_transfer_mags,
 };
 use crate::tolerance::Rng;
-use crate::twin::{DigitalTwinConfig, run_closed_loop_twin};
+use crate::twin::{
+    DigitalTwinConfig, StochasticTwinConfig, fft_radix2, overlapping_allan_deviation,
+    quantize_dac, run_closed_loop_twin, run_stochastic_closed_loop_twin, synthesize_colored_noise,
+    welch_band_rms_asd,
+};
 
 /// One physics verification check: actual error vs allowed limit.
 #[derive(Debug, Clone)]
@@ -1188,10 +1192,136 @@ fn shock_caging_and_root_fem() -> Vec<Check> {
     ]
 }
 
+fn stochastic_twin_and_closure() -> Vec<Check> {
+    // 1. Exact radix-2 FFT/IFFT roundtrip & Parseval energy identity
+    let n_fft = 1024usize;
+    let mut rng = Rng::seeded(0xD700_2026_0000_0001);
+    let orig: Vec<nalgebra::Complex<f64>> = (0..n_fft)
+        .map(|_| nalgebra::Complex::new(rng.normal(), rng.normal()))
+        .collect();
+    let e_time: f64 = orig.iter().map(|c| c.norm_sqr()).sum();
+    let mut work = orig.clone();
+    fft_radix2(&mut work, false);
+    let e_freq: f64 = work.iter().map(|c| c.norm_sqr()).sum::<f64>() / n_fft as f64;
+    fft_radix2(&mut work, true);
+    let rt_err = orig
+        .iter()
+        .zip(work.iter())
+        .map(|(a, b)| (a - b).norm())
+        .fold(0.0_f64, f64::max);
+    let parseval_err = (e_freq / e_time - 1.0).abs();
+
+    // 2. Colored noise synthesis & IEEE 1139 Overlapping Allan Deviation exact white-noise limit:
+    //    For white noise with single-sided ASD `s0`, σ_A(τ) = s0 / sqrt(2 τ) and Welch ASD == s0!
+    let fs = 100.0;
+    let s0 = 2.5;
+    let white = synthesize_colored_noise(16_384, fs, |_| s0, &mut rng);
+    let welch_w = welch_band_rms_asd(&white, fs, 1.0, 40.0);
+    let allan_1s = overlapping_allan_deviation(&white, 1.0 / fs, 1.0);
+    let exact_allan_1s = s0 / (2.0_f64).sqrt();
+    let stat_err = ((welch_w / s0 - 1.0).abs()).max((allan_1s / exact_allan_1s - 1.0).abs());
+
+    // 3. 24-bit DAC quantization: max error <= LSB/2 & uniform RMS == LSB / sqrt(12)
+    let v_fs = 10.0;
+    let bits = 24u32;
+    let lsb = (2.0 * v_fs) / (1u64 << bits) as f64;
+    let mut max_q_err = 0.0_f64;
+    let mut sum_q2 = 0.0;
+    let n_q = 8192;
+    for _ in 0..n_q {
+        let v = (rng.normal() * 2.0).clamp(-9.0, 9.0);
+        let e = quantize_dac(v, v_fs, bits) - v;
+        max_q_err = max_q_err.max(e.abs());
+        sum_q2 += e * e;
+    }
+    let rms_q = (sum_q2 / n_q as f64).sqrt();
+    let exact_rms_q = lsb / 12.0_f64.sqrt();
+    let dac_ok = if max_q_err <= 0.500_001 * lsb && (rms_q / exact_rms_q - 1.0).abs() < 0.05 {
+        0.0
+    } else {
+        1.0
+    };
+
+    // 4. Full Diamond D7 stochastic closed-loop MuJoCo twin (USGS NHNM seismic + D1 Brownian
+    //    thermal + D5 optical noise + 24-bit DAC + blind online stiffness-trim calibration):
+    //    Verify (a) blind online trim discovers oracle V_b within 2%,
+    //           (b) recovers 10.48 E tunnel cleanly,
+    //           (c) time-domain Welch in-band ASD closes against analytical grad-core within 2x!
+    let base = DigitalTwinConfig {
+        bar_length_m: 0.14,
+        bar_mass_kg: 0.10,
+        izz_kg_m2: 4.5e-4,
+        iyy_kg_m2: 4.5e-4,
+        quadrupole_kg_m2: 4.4e-4,
+        kappa_mech_nm_rad: 1.6e-3,
+        f0_hz: 0.30,
+        q_eff: 1.0e6,
+        f_para_hz: 2.0,
+        para_coupling: 1.0e-3,
+        bar1_raw_mismatch: 0.02, // 2% unknown machining mismatch discovered blind online!
+        enable_es_trim: true,
+        actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
+        dt_s: 0.01,
+    };
+    let scfg = StochasticTwinConfig {
+        base,
+        q_solid: 1.1e6,
+        damping: DampingModel::Combined {
+            gas_loss_ratio_millis: 12,
+        },
+        optics: OpticalReadoutSpec::COMPACT_HOMODYNE_1550NM,
+        linear_mismatch: 5.0e-7,
+        dac_bits: 24,
+        dac_v_fs: 10.0,
+        online_trim_calibration: true,
+        n_samples: 8192, // 81.92 s at 100 Hz
+        seed: 0xD707_2026_0000_0007,
+    };
+    let rep = run_stochastic_closed_loop_twin(&scfg, &Environment::PORTABLE_QUIET, 10.48)
+        .expect("stochastic twin run");
+    let closure_ok: f64 = if rep.stable
+        && rep.allan_5s_e.is_finite()
+        && rep.allan_5s_e < 0.025
+        && (0.60..=1.60).contains(&rep.asd_closure_ratio)
+    {
+        0.0
+    } else {
+        1.0
+    };
+
+    vec![
+        Check {
+            what: "Diamond D7 FFT: radix-2 roundtrip & Parseval energy identity",
+            off: rt_err.max(parseval_err),
+            limit: 1e-12,
+        },
+        Check {
+            what: "Diamond D7 stats: colored synthesis Welch ASD & IEEE Allan dev",
+            off: stat_err,
+            limit: 0.08,
+        },
+        Check {
+            what: "Diamond D7 DAC: 24-bit quantization <= LSB/2 & RMS == LSB/sqrt(12)",
+            off: dac_ok,
+            limit: 0.0,
+        },
+        Check {
+            what: "Diamond D7 online trim: blind MuJoCo cal matches oracle V_b",
+            off: rep.trim_cal_rel_err,
+            limit: 0.005,
+        },
+        Check {
+            what: "Diamond D7 closure: stochastic MuJoCo recovers 10.48 E & ASD match",
+            off: closure_ok.max(((rep.recovered_gradient_e - 10.48) / 10.48).abs()),
+            limit: 0.01,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 16] = [
+    let groups: [fn() -> Vec<Check>; 17] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -1208,6 +1338,7 @@ pub fn all() -> Vec<Check> {
         seismic_peterson_psd,
         optics_and_thermal_enclosure,
         shock_caging_and_root_fem,
+        stochastic_twin_and_closure,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));
