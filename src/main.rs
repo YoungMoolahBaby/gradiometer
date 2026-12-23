@@ -59,7 +59,10 @@ use grad_variants::fabrication::{
 };
 use grad_variants::rag::RotatingAccelerometer;
 use grad_variants::standard_portfolio;
-use gradiometer::report::{build_full_engineering_report, run_all_checks, write_report_bundle};
+use gradiometer::report::{
+    ChecksSummary, build_full_engineering_report, build_full_engineering_report_with_checks,
+    run_all_checks, write_report_bundle,
+};
 use nalgebra::Point3;
 
 fn main() {
@@ -75,7 +78,9 @@ fn main() {
     }
 
     match subcmd {
-        Some("check") => cmd_check(),
+        Some("check") => {
+            let _ = cmd_check();
+        }
         Some("trade") => cmd_trade(),
         Some("optimize") => {
             let opt = run_gate4_opt();
@@ -116,31 +121,32 @@ fn main() {
 }
 
 fn print_usage() {
-    println!(
-        "gradiometer — Pure-Rust High-Tier Gravity Gradiometer Engineering Suite\n\
-         \n\
-         USAGE:\n\
-           gradiometer [SUBCOMMAND] [OPTIONS]\n\
-         \n\
-         SUBCOMMANDS:\n\
-           all                 Full verified suite (default when omitted)\n\
-           check               Run 133/133 physics verification gate only\n\
-           trade               Target signals + 6-class architecture trade study\n\
-           optimize            Gate 4 constrained optimization + D1–D9 reports\n\
-           twin                Layer 3B + D7 stochastic MuJoCo twin + D12 RLS feedforward\n\
-           fab [out_dir]       Layer 3A + D6 + D3 + D10b BOM/CAD check (+ optional STL/3MF export)\n\
-           survey              Layers 2C, 4B, 5A, 5B, D11, D12 terrain/QA/multi-env/mobile trade\n\
-           report <out_dir>    Write complete deliverable bundle (report.json + 4 SVGs + SUMMARY.md)\n\
-         \n\
-         OPTIONS (for `all` or bare `gradiometer`):\n\
-           --json <path>       Write complete D1–D12 + L5A–L5B machine-readable JSON report\n\
-           --fab <dir>         Export Layer 3A + D10b watertight STL + 3MF BOM & assemblies\n\
-           --stl <dir>         Export CortenForge Solid STL meshes of top variants\n\
-           --plots <dir>       Write all 4 pure-Rust SVG engineering plots into <dir>"
+    print!(
+        r#"gradiometer — Pure-Rust High-Tier Gravity Gradiometer Engineering Suite
+
+USAGE:
+  gradiometer [SUBCOMMAND] [OPTIONS]
+
+SUBCOMMANDS:
+  all                 Full verified suite (default when omitted)
+  check               Run 133/133 physics verification gate only
+  trade               Target signals + 6-class architecture trade study
+  optimize            Gate 4 constrained optimization + D1–D9 reports
+  twin                Layer 3B + D7 stochastic MuJoCo twin + D12 RLS feedforward
+  fab [out_dir]       Layer 3A + D6 + D3 + D10b BOM/CAD check (+ optional STL/3MF export)
+  survey              Layers 2C, 4B, 5A, 5B, D11, D12 terrain/QA/multi-env/mobile trade
+  report <out_dir>    Write complete deliverable bundle (report.json + 4 SVGs + SUMMARY.md)
+
+OPTIONS (for `all` or bare `gradiometer`):
+  --json <path>       Write complete D1–D12 + L5A–L5B machine-readable JSON report
+  --fab <dir>         Export Layer 3A + D10b watertight STL + 3MF BOM & assemblies
+  --stl <dir>         Export CortenForge Solid STL meshes of top variants
+  --plots <dir>       Write all 4 pure-Rust SVG engineering plots into <dir>
+"#
     );
 }
 
-fn cmd_check() {
+fn cmd_check() -> ChecksSummary {
     let summary = run_all_checks();
     println!(
         "=== Physics Checks ({}/{} passed) ===",
@@ -154,6 +160,7 @@ fn cmd_check() {
         eprintln!("ABORT: physics checks failed.");
         std::process::exit(1);
     }
+    summary
 }
 
 fn cmd_trade() {
@@ -1198,7 +1205,7 @@ fn cmd_all(args: &[String]) {
     let fab_dir = flag_value(args, "--fab").map(PathBuf::from);
     let plots_dir = flag_value(args, "--plots").map(PathBuf::from);
 
-    cmd_check();
+    let checks = cmd_check();
     cmd_trade();
     let opt = run_gate4_opt();
     print_optimize_reports(&opt);
@@ -1207,7 +1214,7 @@ fn cmd_all(args: &[String]) {
     print_fab_reports(&opt, fab_dir.as_deref());
 
     if json_path.is_some() || plots_dir.is_some() {
-        let rep = build_full_engineering_report(false);
+        let rep = build_full_engineering_report_with_checks(checks);
         if let Some(path) = json_path {
             let json = serde_json::to_string_pretty(&rep).expect("serialize JSON report");
             std::fs::write(&path, json).expect("write JSON report");

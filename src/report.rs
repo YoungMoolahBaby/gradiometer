@@ -135,6 +135,13 @@ pub fn build_full_engineering_report(include_checks: bool) -> FullEngineeringRep
             items: Vec::new(),
         }
     };
+    build_full_engineering_report_with_checks(checks)
+}
+
+/// Build the complete `FullEngineeringReport` reusing an already-executed [`ChecksSummary`]
+/// (avoids re-running the 133-check verification gate when called from `cmd_all --json`).
+#[must_use]
+pub fn build_full_engineering_report_with_checks(checks: ChecksSummary) -> FullEngineeringReport {
 
     let portfolio = standard_portfolio();
     let mut portfolio_scorecards = Vec::new();
@@ -403,21 +410,17 @@ pub fn write_report_bundle(
     written.push("01_seismic_and_noise_asd.svg".to_string());
 
     if let Some(st) = &report.d7_stochastic_twin {
-        // Compute analytical scorecard noise at τ = [2, 5, 10] s for exact closure comparison
-        let d = &report.gate4_optimization.optimized_design;
-        let taus = [2.0_f64, 5.0, 10.0];
-        let twin_vals = [st.allan_2s_e, st.allan_5s_e, st.allan_10s_e];
-        let an_vals = [
-            d.evaluate(&Environment::PORTABLE_QUIET, 2.0, 400).noise.total_e,
-            st.analytic_5s_e,
-            d.evaluate(&Environment::PORTABLE_QUIET, 10.0, 400).noise.total_e,
-        ];
         let note = format!(
             "81.9 s @ 100 Hz | recovered = {:.4} E (true 10.48) | blind trim err = {:.3}%",
             st.recovered_gradient_e,
             st.trim_cal_rel_err * 100.0
         );
-        let svg2 = svg_allan_deviation_closure(&taus, &twin_vals, &an_vals, &note);
+        let svg2 = svg_allan_deviation_closure(
+            &st.allan_taus_s,
+            &st.allan_curve_e,
+            &st.analytic_curve_e,
+            &note,
+        );
         write_svg(&out_dir.join("02_stochastic_allan_closure.svg"), &svg2)?;
         written.push("02_stochastic_allan_closure.svg".to_string());
     }
@@ -512,7 +515,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn full_engineering_report_serializes_cleanly_without_nans() {
+    fn full_engineering_report_serializes_and_writes_bundle_cleanly() {
         let rep = build_full_engineering_report(false);
         let json = serde_json::to_string(&rep).expect("serialize FullEngineeringReport");
         assert!(!json.contains("NaN"), "JSON report must not contain NaN");
@@ -524,5 +527,17 @@ mod tests {
         assert!(parsed.get("layer5b_terrain_benchmark").is_some());
         assert!(parsed.get("d11_tripod_tilt_qa").is_some());
         assert!(parsed.get("d12_mobile_driveby_nav").is_some());
+
+        let tmp_dir = std::env::temp_dir().join("gradiometer_track_c_bundle_test");
+        let files = write_report_bundle(&rep, &tmp_dir).expect("write full bundle");
+        assert_eq!(files.len(), 6);
+        for f in &files {
+            let body = std::fs::read_to_string(tmp_dir.join(f)).expect("read generated file");
+            assert!(!body.contains("NaN"), "{f} must not contain NaN");
+            if f.ends_with(".svg") {
+                assert!(body.starts_with("<svg ") && body.trim_end().ends_with("</svg>"));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

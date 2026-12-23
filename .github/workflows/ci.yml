@@ -23,5 +23,7 @@ jobs:
         run: cargo test --workspace
       - name: Zero-warning clippy gate
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Verify CLI subcommand help
+        run: cargo run -- --help
       - name: Run full CLI verification suite
         run: cargo run

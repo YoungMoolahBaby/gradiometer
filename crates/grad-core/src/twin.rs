@@ -576,6 +576,10 @@ pub struct StochasticTwinReport {
     pub allan_2s_e: f64,
     pub allan_5s_e: f64,
     pub allan_10s_e: f64,
+    /// Full 7-point overlapping Allan curve `[0.5, 1, 2, 5, 10, 15, 20] s` (tau, twin, analytic).
+    pub allan_taus_s: [f64; 7],
+    pub allan_curve_e: [f64; 7],
+    pub analytic_curve_e: [f64; 7],
     /// Analytical frequency-domain noise prediction (`boxcar_rms` at `5 s` dwell), E.
     pub analytic_5s_e: f64,
     /// Measured Welch in-band closed-loop gradient ASD (`0.05..0.25 Hz`), `E / √Hz`.
@@ -970,7 +974,10 @@ pub fn run_stochastic_closed_loop_twin(
         (th_e * th_e + opt_e * opt_e + lin_e * lin_e + ang_e * ang_e + dac_e_asd * dac_e_asd).sqrt()
     };
 
-    let analytic_5s_e = boxcar_rms(analytic_asd_e, 5.0, None);
+    let allan_taus_s = [0.5_f64, 1.0, 2.0, 5.0, 10.0, 15.0, 20.0];
+    let allan_curve_e = allan_taus_s.map(|tau| overlapping_allan_deviation(&gamma_series, cfg.dt_s, tau));
+    let analytic_curve_e = allan_taus_s.map(|tau| boxcar_rms(analytic_asd_e, tau, None));
+    let analytic_5s_e = analytic_curve_e[3];
     let f_lo = 0.05;
     let f_hi = 0.25;
     let welch_band = welch_band_rms_asd(&gamma_series, fs, f_lo, f_hi);
@@ -994,6 +1001,9 @@ pub fn run_stochastic_closed_loop_twin(
         allan_2s_e: allan_2s,
         allan_5s_e: allan_5s,
         allan_10s_e: allan_10s,
+        allan_taus_s,
+        allan_curve_e,
+        analytic_curve_e,
         analytic_5s_e,
         welch_band_asd_e_rthz: welch_band,
         analytic_band_asd_e_rthz: analytic_band,

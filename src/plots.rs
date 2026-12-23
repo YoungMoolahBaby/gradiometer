@@ -363,13 +363,13 @@ pub fn svg_terrain_subtraction_heatmap() -> String {
         corr_max = corr_max.max(cn);
     }
 
-    let w = 860.0_f64;
+    let w = 940.0_f64;
     let h = 440.0_f64;
     let cell = 24.0_f64;
     let map_sz = cell * n as f64;
     let y0 = 72.0_f64;
     let x_left = 68.0_f64;
-    let x_right = 472.0_f64;
+    let x_right = 492.0_f64;
 
     let mut out = String::with_capacity(24_576);
     let _ = writeln!(
@@ -379,7 +379,7 @@ pub fn svg_terrain_subtraction_heatmap() -> String {
     let _ = writeln!(out, r##"  <rect width="{w}" height="{h}" fill="#ffffff"/>"##);
     let _ = writeln!(
         out,
-        r##"  <text x="430" y="28" font-size="16" font-weight="700" text-anchor="middle" fill="#111827">Layer 5B: 3D CortenForge Terrain Subtraction Reveals 53°/11° Smuggling Tunnel</text>"##
+        r##"  <text x="470" y="28" font-size="16" font-weight="700" text-anchor="middle" fill="#111827">Layer 5B: 3D CortenForge Terrain Subtraction Reveals 53°/11° Smuggling Tunnel</text>"##
     );
 
     let panels = [
@@ -426,6 +426,37 @@ pub fn svg_terrain_subtraction_heatmap() -> String {
             px + 0.5 * map_sz,
             y0 + map_sz + 22.0
         );
+        // Dedicated numeric viridis colorbar alongside each panel (0 .. vmax E)
+        let cb_x = px + map_sz + 12.0;
+        let cb_w = 14.0_f64;
+        let n_bins = 28usize;
+        let bin_h = map_sz / n_bins as f64;
+        for b in 0..n_bins {
+            let frac = 1.0 - (b as f64 + 0.5) / n_bins as f64;
+            let col = viridis_hex(frac);
+            let by = y0 + b as f64 * bin_h;
+            let _ = writeln!(
+                out,
+                r#"  <rect x="{cb_x:.1}" y="{by:.1}" width="{cb_w:.1}" height="{:.1}" fill="{col}"/>"#,
+                bin_h + 0.5
+            );
+        }
+        let _ = writeln!(
+            out,
+            r##"  <rect x="{cb_x:.1}" y="{y0:.1}" width="{cb_w:.1}" height="{map_sz:.1}" fill="none" stroke="#374151" stroke-width="0.9"/>"##
+        );
+        for (frac, lbl) in [
+            (0.0_f64, format!("{vmax:.0} E")),
+            (0.5, format!("{:.0} E", 0.5 * vmax)),
+            (1.0, "0 E".to_string()),
+        ] {
+            let ty = y0 + frac * map_sz + 4.0;
+            let _ = writeln!(
+                out,
+                r##"  <text x="{:.1}" y="{ty:.1}" font-size="10" fill="#374151">{lbl}</text>"##,
+                cb_x + cb_w + 5.0
+            );
+        }
     }
 
     // Overlay true 53° tunnel strike line on the right (corrected) panel!
