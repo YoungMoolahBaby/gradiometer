@@ -314,6 +314,7 @@ impl GradiometerVariant for RotatingAccelerometer {
             mode_separation_ratio: None,
             servo: None,
             dissipation: None,
+            vacuum_lifetime: None,
             magnetics: None,
             thermal: None,
             optics: None,

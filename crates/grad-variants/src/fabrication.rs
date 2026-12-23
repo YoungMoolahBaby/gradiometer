@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use grad_core::flexure::SuspensionTopology;
 use grad_core::gravity::{EOTVOS, Lumps};
-use grad_core::materials::{AL_6061, INVAR_36, MU_METAL, Material, PEEK, TI_6AL_4V};
+use grad_core::materials::{AL_6061, INVAR_36, MU_METAL, Material, TI_6AL_4V};
 use grad_core::triaxial::ChamberTriad;
 
 use crate::crossed_bar::CrossedBarTorsion;
@@ -54,6 +54,8 @@ pub struct ClearanceReport {
     pub chamber_to_inner_shield_mm: f64,
     /// Radial air/vacuum gap between inner and outer Mu-Metal shields, mm.
     pub inner_to_outer_shield_mm: f64,
+    /// Minimum 3D clearance between adjacent mounted outer shields on the 54.74° cube-corner frame, mm.
+    pub inter_bay_shield_clearance_mm: f64,
     pub all_clear: bool,
 }
 
@@ -208,37 +210,40 @@ pub fn build_caging_clamp_solid() -> Solid {
     out
 }
 
-/// Build the CNC Al-6061-T6 orthogonal 3-axis carrier frame holding all 3 shielded chambers
-/// above a central tripod leveling baseplate.
+/// Build the CNC Al-6061-T6 true cube-corner (`54.74°` magic-angle) 3-axis spider carrier frame
+/// holding all 3 shielded chambers on mutually orthogonal pedestals above a tripod baseplate.
 #[must_use]
 pub fn build_triaxial_frame_solid(d: &CrossedBarTorsion) -> Solid {
     let shield = d.effective_magnetic_shield();
-    let r_bay = shield.r2_mm + shield.thickness_mm + 2.0; // snug fit outside outer shield
-    let offset = r_bay + 8.0;
-    let ring_w = 5.0;
-    let ring_h = 8.0;
+    let lam_wall_mm = shield.thickness_mm + 1.0;
+    let r_sh2_out = shield.r2_mm + lam_wall_mm;
+    let center_to_center_mm = 2.0 * r_sh2_out + 16.0;
+    let r_bay_mm = center_to_center_mm / 2f64.sqrt();
+    // Distance from origin to outer-shield bottom end-cap along each cube-corner axis z_hat_k
+    let d_pad = (r_bay_mm - r_sh2_out).max(20.0);
 
-    let bay_ring = Solid::cylinder(r_bay + ring_w, ring_h).subtract(Solid::cylinder(r_bay, ring_h + 2.0));
-    let rot_x = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), std::f64::consts::FRAC_PI_2);
-    let rot_y = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), std::f64::consts::FRAC_PI_2);
+    let hub = Solid::cylinder(28.0, 14.0);
+    let stem = Solid::cylinder(20.0, 10.0).translate(Vector3::new(0.0, 0.0, -14.0));
+    let baseplate = Solid::cylinder(52.0, 4.5)
+        .subtract(Solid::cylinder(22.0, 7.0))
+        .translate(Vector3::new(0.0, 0.0, -24.0));
+    let mut frame = hub.union(stem).union(baseplate);
 
-    // 3 orthogonal bay rings connected to a central hollow structural core + tripod baseplate
-    let bay_z = bay_ring.clone().translate(Vector3::new(0.0, 0.0, offset * 0.55));
-    let bay_x = bay_ring
-        .clone()
-        .rotate(rot_x)
-        .translate(Vector3::new(offset * 0.55, 0.0, 0.0));
-    let bay_y = bay_ring
-        .rotate(rot_y)
-        .translate(Vector3::new(0.0, offset * 0.55, 0.0));
-    let spine = Solid::cuboid(Vector3::new(offset * 0.45, 7.0, 7.0))
-        .union(Solid::cuboid(Vector3::new(7.0, offset * 0.45, 7.0)))
-        .union(Solid::cuboid(Vector3::new(7.0, 7.0, offset * 0.45)));
-    let baseplate = Solid::cylinder(48.0, 4.0)
-        .subtract(Solid::cylinder(24.0, 6.0))
-        .translate(Vector3::new(0.0, 0.0, -offset * 0.45));
-
-    bay_z.union(bay_x).union(bay_y).union(spine).union(baseplate)
+    for t in ChamberTriad::cube_corner_triads() {
+        let rot_mat = nalgebra::Matrix3::from_columns(&[t.x_hat, t.y_hat, t.z_hat]);
+        let q = UnitQuaternion::from_rotation_matrix(
+            &nalgebra::Rotation3::from_matrix_unchecked(rot_mat),
+        );
+        // Tubular strut along z_hat from hub out to outer-shield mounting flange
+        let strut = Solid::cylinder(11.0, 0.5 * d_pad)
+            .rotate(q)
+            .translate(t.z_hat * (0.5 * d_pad));
+        let pad = Solid::cylinder(34.0, 4.5)
+            .rotate(q)
+            .translate(t.z_hat * (d_pad - 4.5));
+        frame = frame.union(strut).union(pad);
+    }
+    frame
 }
 
 /// Build the full 3-axis chamber + internal assembly preview (for single-file CAD inspection).
@@ -393,10 +398,10 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
         ),
         mesh_and_validate(
             "07_caging_clamp",
-            "3-Point Kinematic PEEK Launch-Lock Caging Ring",
-            &PEEK,
-            "5-axis CNC Victrex 450G PEEK (NASA low-outgassing)",
-            "50 µm locked clearance; survives 30g transit shock",
+            "3-Point Kinematic UHV Ti/Macor-Tipped Launch-Lock Ring",
+            &TI_6AL_4V,
+            "5-axis CNC Ti-6Al-4V + baked sapphire/Macor tips (zero polymer in UHV)",
+            "50 µm locked clearance; survives 30g transit shock & UHV bake",
             axes,
             &caging_solid,
             1.0,
@@ -404,7 +409,7 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
         ),
         mesh_and_validate(
             "08_triaxial_frame",
-            "Orthogonal 3-Axis Al-6061-T6 Tripod Carrier Frame",
+            "Cube-Corner 54.74° Al-6061-T6 3-Axis Tripod Carrier Frame",
             &AL_6061,
             "5-axis CNC Al-6061-T6 + kinematic tripod baseplate",
             "±0.05 deg inter-axis orthogonality (calibrated online)",
@@ -432,6 +437,27 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
     let bar_to_endcap_mm = r_in - (hub_hh + design.ribbon_height_mm);
     let chamber_to_inner_shield_mm = shield.r1_mm - r_out;
     let inner_to_outer_shield_mm = shield.r2_mm - (shield.r1_mm + lam_wall_mm);
+
+    // Direct 3D SDF check of inter-bay clearance between Mounted Outer Shield 0 and Outer Shield 1
+    let r_sh2_out = shield.r2_mm + lam_wall_mm;
+    let center_to_center_mm = 2.0 * r_sh2_out + 16.0;
+    let r_bay_mm = center_to_center_mm / 2f64.sqrt();
+    let triads = ChamberTriad::cube_corner_triads();
+    let rot1 = nalgebra::Matrix3::from_columns(&[triads[1].x_hat, triads[1].y_hat, triads[1].z_hat]);
+    let q1 = UnitQuaternion::from_rotation_matrix(
+        &nalgebra::Rotation3::from_matrix_unchecked(rot1),
+    );
+    let sh1_mounted = outer_shield_solid
+        .clone()
+        .rotate(q1)
+        .translate(triads[1].z_hat * r_bay_mm);
+    let p0 = triads[0].z_hat * r_bay_mm;
+    let p1 = triads[1].z_hat * r_bay_mm;
+    let dir01 = (p1 - p0).normalize();
+    // Point on Outer Shield 0 facing directly toward Outer Shield 1
+    let probe_on_sh0 = Point3::from(p0 + dir01 * r_sh2_out);
+    let inter_bay_shield_clearance_mm = sh1_mounted.evaluate(&probe_on_sh0);
+
     let clearances = ClearanceReport {
         nominal_electrode_gap_mm: design.actuator.gap_mm,
         measured_electrode_gap_mm,
@@ -439,12 +465,14 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
         bar_to_endcap_mm,
         chamber_to_inner_shield_mm,
         inner_to_outer_shield_mm,
+        inter_bay_shield_clearance_mm,
         all_clear: (measured_electrode_gap_mm - design.actuator.gap_mm).abs() < 0.02
             && bob_bottom_to_bridge_mm >= 1.5
             && bob_to_chamber_wall_mm >= 15.0
             && bar_to_endcap_mm >= 5.0
             && chamber_to_inner_shield_mm >= 5.0
-            && inner_to_outer_shield_mm >= 6.0,
+            && inner_to_outer_shield_mm >= 6.0
+            && inter_bay_shield_clearance_mm >= 10.0,
     };
 
     let total_bom_mass_kg: f64 = parts.iter().map(|p| p.report.total_mass_kg).sum();

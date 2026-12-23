@@ -10,6 +10,7 @@
 
 use std::path::PathBuf;
 
+use grad_core::dissipation::{VacuumSystemSpec, analyze_vacuum_lifetime};
 use grad_core::environment::Environment;
 use grad_core::fem::{
     mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem,
@@ -403,6 +404,39 @@ fn main() {
             sh.shock_safe
         );
     }
+    if let (Some(ds), Some(vl)) = (o.dissipation, o.vacuum_lifetime) {
+        let peek_vl = analyze_vacuum_lifetime(
+            &VacuumSystemSpec::WITH_RAW_PEEK_IN_UHV,
+            d.chamber_inner_radius_mm(),
+            ds.required_vacuum_pa,
+        );
+        println!("\n=== Diamond D9: UHV Outgassing/NEG Lifetime, Silica Surface-Loss Q & Tilt Seismic ===");
+        println!(
+            "  Gretarsson-Harry 65µm silica Q: flame-polished = {:.2e} vs as-cut ground = {:.0} ({:.0}x gain)",
+            ds.q_surface_derived,
+            ds.q_as_cut_comparison,
+            ds.q_surface_derived / ds.q_as_cut_comparison
+        );
+        println!(
+            "  Clean all-metal/Macor NEG: P_eq = {:.2e} Pa ({:.2e} Torr) | life = {:.1} yr (sustained={})",
+            vl.equilibrium_pressure_pa,
+            vl.equilibrium_pressure_torr,
+            vl.neg_lifetime_years,
+            vl.vacuum_sustained
+        );
+        println!(
+            "  Counterexample (30 cm² raw PEEK in UHV): P_eq = {:.2e} Pa | life = {:.1} days (sustained={})",
+            peek_vl.equilibrium_pressure_pa,
+            peek_vl.neg_lifetime_years * 365.25,
+            peek_vl.vacuum_sustained
+        );
+        println!(
+            "  Tilt-to-horiz g0*θ @ 0.02 Hz: quiet={:.2e} (lin {:.2e}) | urban={:.2e} m/s²/√Hz",
+            Environment::PORTABLE_QUIET.tilt_to_horiz_asd_at(0.02),
+            Environment::PORTABLE_QUIET.linear_vib_asd_at(0.02),
+            Environment::PORTABLE_URBAN.tilt_to_horiz_asd_at(0.02)
+        );
+    }
     if let Some(tr) = o.triaxial {
         let inter = analyze_triaxial_inter_chamber_gravity(&opt.optimized_design);
         println!("\n=== Diamond D8: True 3-Axis Cube-Corner Mount, Transverse-1g & Inter-Chamber Gravity ===");
@@ -678,12 +712,13 @@ fn main() {
         fab_rep.all_meshes_valid
     );
     println!(
-        "  Clearances: elec={:.3} mm | wall={:.1} mm | endcap={:.1} mm | ch->sh1={:.1} mm | sh1->sh2={:.1} mm (all_clear={})",
+        "  Clearances: elec={:.3} mm | wall={:.1} mm | endcap={:.1} mm | ch->sh1={:.1} mm | sh1->sh2={:.1} mm | bay-bay={:.1} mm (all_clear={})",
         fab_rep.clearances.measured_electrode_gap_mm,
         fab_rep.clearances.bob_to_chamber_wall_mm,
         fab_rep.clearances.bar_to_endcap_mm,
         fab_rep.clearances.chamber_to_inner_shield_mm,
         fab_rep.clearances.inner_to_outer_shield_mm,
+        fab_rep.clearances.inter_bay_shield_clearance_mm,
         fab_rep.clearances.all_clear
     );
     let d3 = analyze_assembly_self_gravity(&opt.optimized_design);

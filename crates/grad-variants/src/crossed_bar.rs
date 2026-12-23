@@ -13,7 +13,10 @@ use cortenforge::cf_design::Solid;
 use nalgebra::{Point3, Vector3};
 use serde::{Deserialize, Serialize};
 
-use grad_core::dissipation::{DissipationReport, analyze_crossed_bar_dissipation};
+use grad_core::dissipation::{
+    DissipationReport, VacuumLifetimeReport, VacuumSystemSpec, analyze_crossed_bar_dissipation,
+    analyze_vacuum_lifetime,
+};
 use grad_core::environment::Environment;
 use grad_core::flexure::{RibbonSpec, SixDofModalReport, SuspensionTopology, analyze_ribbon_6dof};
 use grad_core::gravity::{EOTVOS, G0, MM};
@@ -62,6 +65,8 @@ pub struct CrossedBarTorsion {
     pub actuator: ElectrostaticActuatorSpec,
     /// Sealed vacuum chamber pressure, Pa (e.g. `1e-4 Pa` = `7.5e-7 Torr` via passive NEG getter).
     pub chamber_pressure_pa: f64,
+    /// Sealed UHV outgassing & passive SAES NEG getter specification (Diamond D9).
+    pub vacuum_system: VacuumSystemSpec,
     /// Multi-shell Mu-Metal magnetic shielding & Invar degaussing specification (Diamond D2).
     pub magnetic_shield: MagneticShieldSpec,
     /// First-principles optical homodyne/FP readout specification (Diamond D5).
@@ -102,6 +107,7 @@ impl CrossedBarTorsion {
             fab: FabricationGrade::MONOLITHIC_ACTIVE_TRIM,
             actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
             chamber_pressure_pa: 1.0e-4, // 7.5e-7 Torr sealed ConFlat + passive SAES NEG getter
+            vacuum_system: VacuumSystemSpec::CLEAN_ALL_METAL_NEG,
             magnetic_shield: MagneticShieldSpec::DUAL_MUMETAL_DEGAUSSED,
             optical_readout: OpticalReadoutSpec::COMPACT_HOMODYNE_1550NM,
             thermal_enclosure: ThermalEnclosureSpec::FIELD_PORTABLE_VACUUM_GOLD,
@@ -137,6 +143,7 @@ impl CrossedBarTorsion {
             fab: FabricationGrade::MONOLITHIC_ACTIVE_TRIM,
             actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
             chamber_pressure_pa: 1.0e-4,
+            vacuum_system: VacuumSystemSpec::CLEAN_ALL_METAL_NEG,
             magnetic_shield: MagneticShieldSpec::DUAL_MUMETAL_DEGAUSSED,
             optical_readout: OpticalReadoutSpec::COMPACT_HOMODYNE_1550NM,
             thermal_enclosure: ThermalEnclosureSpec::ACTIVE_OVENIZED_PORTAL,
@@ -234,7 +241,17 @@ impl CrossedBarTorsion {
         self.flexure_material.q_factor() * self.modal_6dof().q_dilution
     }
 
-    /// Full Diamond D1 dissipation analysis (structural + Lifshitz-Roukes TED + squeeze-film gas).
+    /// Full Diamond D9 UHV outgassing & sealed passive NEG getter lifetime report.
+    #[must_use]
+    pub fn vacuum_lifetime_report(&self, required_vacuum_pa: f64) -> VacuumLifetimeReport {
+        analyze_vacuum_lifetime(
+            &self.vacuum_system,
+            self.chamber_inner_radius_mm(),
+            required_vacuum_pa,
+        )
+    }
+
+    /// Full Diamond D1+D9 dissipation analysis (Gretarsson-Harry surface-loss + TED + squeeze-film gas).
     #[must_use]
     pub fn dissipation_at(&self, temp_k: f64, pressure_pa: f64) -> DissipationReport {
         let modal = self.modal_6dof();
@@ -361,9 +378,9 @@ impl CrossedBarTorsion {
         } else {
             0.0
         };
-        // Kinematic PEEK caging clamp rings (~0.04 kg/axis) + Al-6061 triaxial carrier frame
-        let caging_kg = pairs * 0.04;
-        let frame_kg = if self.full_tensor_3axis { 0.95 } else { 0.35 };
+        // Kinematic UHV Ti/Macor caging clamp rings (~0.025 kg/axis) + Al-6061 cube-corner frame
+        let caging_kg = pairs * 0.025;
+        let frame_kg = if self.full_tensor_3axis { 0.88 } else { 0.35 };
         // Compact 1550 nm fiber laser + FPGA/24-bit ADC + HV servo board
         let electronics_kg = 0.75;
         flanges_kg + yokes_kg + shields_kg + caging_kg + frame_kg + electronics_kg
@@ -526,6 +543,7 @@ impl GradiometerVariant for CrossedBarTorsion {
         let f0 = modal.f_torsion_hz;
         let omega0 = 2.0 * PI * f0;
         let diss = self.dissipation_at(env.temp_k, self.chamber_pressure_pa);
+        let vac_life = self.vacuum_lifetime_report(diss.required_vacuum_pa);
         let mag = self.magnetics_report();
         // Combine real structural + TED + gas + eddy-current losses!
         let q = 1.0 / (1.0 / diss.q_total + 1.0 / mag.q_eddy);
@@ -580,8 +598,12 @@ impl GradiometerVariant for CrossedBarTorsion {
             base_1s_e,
         );
 
+        // Diamond D9: Use effective horizontal acceleration ASD including low-f tilt-to-horiz g0*θ!
         let linear_vib_e = boxcar_rms(
-            |f| env.linear_vib_asd_at(f) * servo.derived_lin_mismatch / (self.bar_length_m * EOTVOS),
+            |f| {
+                env.effective_horiz_vib_asd_at(f) * servo.derived_lin_mismatch
+                    / (self.bar_length_m * EOTVOS)
+            },
             dwell_s,
             None,
         );
@@ -701,6 +723,7 @@ impl GradiometerVariant for CrossedBarTorsion {
             mode_separation_ratio: Some(modal.mode_separation_ratio),
             servo: Some(servo),
             dissipation: Some(diss),
+            vacuum_lifetime: Some(vac_life),
             magnetics: Some(mag),
             thermal: Some(thermal),
             optics: Some(optics),

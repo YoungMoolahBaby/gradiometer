@@ -1,10 +1,13 @@
-//! Diamond D1: First-principles mechanical dissipation, thermoelastic damping (TED), and
-//! free-molecular narrow-gap squeeze-film gas damping vs chamber vacuum pressure.
+//! Diamond D1 + D9: First-principles mechanical dissipation, Gretarsson-Harry/Penn fused-silica
+//! surface-loss Q, Lifshitz-Roukes thermoelastic damping (TED), free-molecular narrow-gap
+//! squeeze-film gas damping, and UHV outgassing / passive SAES NEG getter lifetime.
 //!
 //! Citations:
 //! - Zener, Phys. Rev. 53, 90 (1938); Lifshitz & Roukes, Phys. Rev. B 61, 5600 (2000) (exact TED).
-//! - Epstein, Phys. Rev. 23, 710 (1924); Christian, Vacuum 16, 175 (1966) (free-molecular drag).
-//! - Cavalleri et al. (LISA Pathfinder), PRL 103, 140601 (2009) (narrow-gap confined gas damping).
+//! - Gretarsson & Harry, Rev. Sci. Instrum. 70, 4081 (1999); Penn et al., Phys. Lett. A 352, 3 (2006)
+//!   (fused-silica bulk + surface-damage mechanical loss `φ(t) = φ_bulk + μ_s (d_s φ_s) / t`).
+//! - Epstein, Phys. Rev. 23, 710 (1924); Cavalleri et al. (LPF), PRL 103, 140601 (2009).
+//! - O'Hanlon, *A User's Guide to Vacuum Technology* (3rd ed.) & SAES CapaciTorr NEG datasheets.
 
 use std::f64::consts::PI;
 
@@ -20,6 +23,122 @@ pub const N2_MOLECULE_MASS_KG: f64 = 4.651_73e-26;
 pub const N2_DIAMETER_M: f64 = 3.64e-10;
 /// Pa per Torr (`101325 / 760`).
 pub const PA_PER_TORR: f64 = 133.322_368_421;
+/// Seconds per Julian year (`365.25 * 86400`).
+pub const SECONDS_PER_YEAR: f64 = 31_557_600.0;
+
+/// Fused-silica ribbon surface preparation (Gretarsson & Harry 1999 / Penn et al. 2006).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SurfaceFinish {
+    /// Flame / CO₂-laser polished Suprasil (`d_s φ_s = 1.5e-11 m`, LIGO-class).
+    FlamePolished,
+    /// Precision chemical etch / fine lap (`d_s φ_s = 1.5e-10 m`).
+    FineEtched,
+    /// As-cut / mechanically ground silica (`d_s φ_s = 1.0e-9 m`, microcrack damage layer).
+    AsCutGround,
+}
+
+impl SurfaceFinish {
+    /// Surface dissipation product `d_s * φ_s`, in m (Penn et al. Phys. Lett. A 2006).
+    #[must_use]
+    pub fn ds_phi_s_m(self) -> f64 {
+        match self {
+            Self::FlamePolished => 1.5e-11,
+            Self::FineEtched => 1.5e-10,
+            Self::AsCutGround => 1.0e-9,
+        }
+    }
+}
+
+/// First-principles intrinsic loss angle `φ_int(t) = φ_bulk + 3 * (d_s φ_s) / t` for a thin
+/// rectangular fused-silica flexure ribbon of thickness `thickness_m` in torsion/bending
+/// (Gretarsson & Harry 1999; `μ_s = 3` surface-energy weight for thin strip bending/torsion).
+#[must_use]
+pub fn silica_surface_loss_angle(thickness_m: f64, finish: SurfaceFinish) -> f64 {
+    let phi_bulk = 1.0e-7; // Suprasil room-temp bulk loss (Penn et al. 2006)
+    phi_bulk + 3.0 * finish.ds_phi_s_m() / thickness_m.max(1e-9)
+}
+
+/// Sealed UHV vacuum chamber outgassing & passive SAES NEG getter specification (Diamond D9).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct VacuumSystemSpec {
+    /// Baked Invar-36 / Au interior outgassing rate, `Pa·m³ / (s·m²)` (150 °C instrument bake).
+    pub metal_outgas_pa_m_s: f64,
+    /// Baked ceramic / Macor insulator interior surface area, m².
+    pub ceramic_area_m2: f64,
+    /// Baked ceramic / Macor outgassing rate, `Pa·m³ / (s·m²)`.
+    pub ceramic_outgas_pa_m_s: f64,
+    /// Exposed polymer (e.g. bare PEEK) surface area inside UHV, m² (`0.0` if bellows/ceramic-tipped).
+    pub exposed_polymer_area_m2: f64,
+    /// Polymer outgassing rate, `Pa·m³ / (s·m²)` (`1.33e-4` for unbaked/lightly baked PEEK).
+    pub polymer_outgas_pa_m_s: f64,
+    /// ConFlat metal-gasket seal leak rate, `Pa·m³/s`.
+    pub seal_leak_pa_m3_s: f64,
+    /// Passive SAES NEG cartridge effective pumping speed through port conductance, `m³/s` (`1 L/s = 1e-3 m³/s`).
+    pub neg_speed_m3_s: f64,
+    /// Passive SAES NEG active-gas sorption capacity before re-activation, `Pa·m³` (`1 Torr·L = 0.1333 Pa·m³`).
+    pub neg_capacity_pa_m3: f64,
+}
+
+impl VacuumSystemSpec {
+    /// Clean 150 °C-baked all-metal/ceramic UHV chamber + SAES CapaciTorr D400-2 NEG (`30 L/s`, `100 Torr·L`),
+    /// with Ti/Macor-tipped caging (zero bare polymer inside UHV).
+    pub const CLEAN_ALL_METAL_NEG: Self = Self {
+        metal_outgas_pa_m_s: 5.0e-10 * PA_PER_TORR * 10.0, // 5e-10 Torr·L/(s·cm²) -> 6.67e-7 Pa·m/s
+        ceramic_area_m2: 8.0e-3,                            // 80 cm² Macor/sapphire insulators
+        ceramic_outgas_pa_m_s: 2.0e-9 * PA_PER_TORR * 10.0, // 2e-9 Torr·L/(s·cm²)
+        exposed_polymer_area_m2: 0.0,
+        polymer_outgas_pa_m_s: 1.0e-6 * PA_PER_TORR * 10.0,
+        seal_leak_pa_m3_s: 1.0e-9 * PA_PER_TORR * 1e-3, // 1e-9 Torr·L/s ConFlat
+        neg_speed_m3_s: 0.030,                          // 30 L/s effective port-limited NEG speed
+        neg_capacity_pa_m3: 100.0 * PA_PER_TORR * 1e-3, // 100 Torr·L = 13.33 Pa·m³ capacity
+    };
+
+    /// Counterexample: raw unbaked PEEK caging ring (`30 cm²`) placed directly inside the UHV chamber.
+    pub const WITH_RAW_PEEK_IN_UHV: Self = Self {
+        exposed_polymer_area_m2: 3.0e-3,                    // 30 cm² bare PEEK ring
+        polymer_outgas_pa_m_s: 1.0e-5 * PA_PER_TORR * 10.0, // 1e-5 Torr·L/(s·cm²) unbaked PEEK
+        ..Self::CLEAN_ALL_METAL_NEG
+    };
+}
+
+/// First-principles UHV outgassing, equilibrium pressure, and NEG getter service-life report.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct VacuumLifetimeReport {
+    /// Total internal outgassing + seal leak load `Q_out`, `Pa·m³/s`.
+    pub total_outgas_pa_m3_s: f64,
+    /// Derived steady-state sealed pressure `P_eq = Q_out / S_NEG`, Pa.
+    pub equilibrium_pressure_pa: f64,
+    /// Derived equilibrium pressure, Torr.
+    pub equilibrium_pressure_torr: f64,
+    /// Sealed NEG getter service lifetime `C_NEG / Q_out` before re-activation, years.
+    pub neg_lifetime_years: f64,
+    /// True if `P_eq <= required_vacuum_pa` AND `neg_lifetime_years >= 2.0`.
+    pub vacuum_sustained: bool,
+}
+
+/// Compute equilibrium pressure and sealed NEG getter lifetime for a chamber of interior radius `r_in_mm`.
+#[must_use]
+pub fn analyze_vacuum_lifetime(
+    spec: &VacuumSystemSpec,
+    chamber_inner_radius_mm: f64,
+    required_vacuum_pa: f64,
+) -> VacuumLifetimeReport {
+    let r_in = chamber_inner_radius_mm * MM;
+    let a_metal = 6.0 * PI * r_in * r_in; // 1:1 cylindrical interior surface area
+    let q_tot = a_metal * spec.metal_outgas_pa_m_s
+        + spec.ceramic_area_m2 * spec.ceramic_outgas_pa_m_s
+        + spec.exposed_polymer_area_m2 * spec.polymer_outgas_pa_m_s
+        + spec.seal_leak_pa_m3_s;
+    let p_eq = q_tot / spec.neg_speed_m3_s.max(1e-12);
+    let life_yr = (spec.neg_capacity_pa_m3 / q_tot.max(1e-30)) / SECONDS_PER_YEAR;
+    VacuumLifetimeReport {
+        total_outgas_pa_m3_s: q_tot,
+        equilibrium_pressure_pa: p_eq,
+        equilibrium_pressure_torr: p_eq / PA_PER_TORR,
+        neg_lifetime_years: life_yr,
+        vacuum_sustained: p_eq <= required_vacuum_pa && life_yr >= 2.0,
+    }
+}
 
 /// Exact Lifshitz-Roukes (2000) thermoelastic damping loss `Q_TED⁻¹` for pure bending of a
 /// rectangular strip of thickness `thickness_m` at angular frequency `omega = 2π f` and
@@ -125,6 +244,10 @@ pub struct DissipationReport {
     pub required_vacuum_torr: f64,
     /// Equivalent `DampingModel::Combined` for exact viscous-gas + structural-flexure noise PSD.
     pub combined_damping: DampingModel,
+    /// Diamond D9: Derived Gretarsson-Harry surface-loss intrinsic Q (flame-polished vs as-cut).
+    pub q_surface_derived: f64,
+    /// Diamond D9: As-cut un-polished silica Q (shows why flame/CO2-laser polishing is mandatory).
+    pub q_as_cut_comparison: f64,
 }
 
 /// Derive full first-principles dissipation (`Q_struct`, `Q_TED`, `Q_gas(P)`, `Q_total`, and
@@ -155,8 +278,17 @@ pub fn analyze_crossed_bar_dissipation(
     let r_arm = 0.5 * bar_length_m;
     let omega0 = 2.0 * PI * f0_hz;
 
-    // 1. Structural loss (diluted by lossless preload/gravity tension)
-    let inv_q_struct = flexure_mat.loss_angle / q_dilution;
+    // 1. Structural loss (Diamond D9: derived Gretarsson-Harry bulk + surface-damage loss for
+    //    fused silica; falls back to material loss_angle for metallic flexures; diluted by preload)
+    let is_silica = flexure_mat.name.contains("Silica");
+    let phi_intrinsic = if is_silica {
+        silica_surface_loss_angle(t_m, SurfaceFinish::FlamePolished)
+    } else {
+        flexure_mat.loss_angle
+    };
+    let q_surface_derived = 1.0 / phi_intrinsic;
+    let q_as_cut_comparison = 1.0 / silica_surface_loss_angle(t_m, SurfaceFinish::AsCutGround);
+    let inv_q_struct = phi_intrinsic / q_dilution;
     let q_structural = 1.0 / inv_q_struct;
 
     // 2. Thermoelastic Damping (Lifshitz-Roukes 2000):
@@ -207,5 +339,7 @@ pub fn analyze_crossed_bar_dissipation(
         combined_damping: DampingModel::Combined {
             gas_loss_ratio_millis: ratio_millis,
         },
+        q_surface_derived,
+        q_as_cut_comparison,
     }
 }

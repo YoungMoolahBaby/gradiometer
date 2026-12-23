@@ -8,7 +8,8 @@ use cortenforge::cf_design::{ParamStore, Solid};
 use nalgebra::{Matrix3, Point3, Unit, UnitQuaternion, Vector3};
 
 use crate::dissipation::{
-    analyze_crossed_bar_dissipation, lifshitz_roukes_ted_inv_q, squeeze_film_amplification,
+    SurfaceFinish, VacuumSystemSpec, analyze_crossed_bar_dissipation, analyze_vacuum_lifetime,
+    lifshitz_roukes_ted_inv_q, silica_surface_loss_angle, squeeze_film_amplification,
     zener_peak_freq_hz,
 };
 use crate::environment::Environment;
@@ -1411,10 +1412,75 @@ fn triaxial_cube_corner_and_tensor() -> Vec<Check> {
     ]
 }
 
+fn uhv_surface_loss_and_tilt_coupling() -> Vec<Check> {
+    // 1. Gretarsson-Harry / Penn fused-silica surface loss:
+    //    - Thick limit (t -> ∞): φ(t) -> φ_bulk = 1e-7
+    //    - Thin 65 µm ribbon: flame-polished Q > 1e6 vs as-cut ground Q < 5e4 (>40x penalty!)
+    let phi_thick = silica_surface_loss_angle(1.0, SurfaceFinish::FlamePolished);
+    let thick_err = (phi_thick / 1.0e-7 - 1.0).abs();
+    let q_flame = 1.0 / silica_surface_loss_angle(6.5e-5, SurfaceFinish::FlamePolished);
+    let q_ascut = 1.0 / silica_surface_loss_angle(6.5e-5, SurfaceFinish::AsCutGround);
+    let polish_ok: f64 = if q_flame > 1.0e6 && q_ascut < 5.0e4 && q_flame > 40.0 * q_ascut {
+        0.0
+    } else {
+        1.0
+    };
+
+    // 2. Sealed UHV outgassing & passive SAES NEG getter lifetime:
+    //    - Clean all-metal/ceramic UHV sustains P_eq << 5e-4 Pa for > 3 years!
+    //    - Placing raw unbaked PEEK (30 cm²) inside UHV collapses lifetime to < 0.05 yr and fails P_max!
+    let v_clean = analyze_vacuum_lifetime(&VacuumSystemSpec::CLEAN_ALL_METAL_NEG, 68.0, 5.0e-4);
+    let v_peek = analyze_vacuum_lifetime(&VacuumSystemSpec::WITH_RAW_PEEK_IN_UHV, 68.0, 5.0e-4);
+    let uhv_ok: f64 = if v_clean.vacuum_sustained
+        && v_clean.equilibrium_pressure_pa < 1.0e-5
+        && v_clean.neg_lifetime_years > 3.0
+        && !v_peek.vacuum_sustained
+        && v_clean.neg_lifetime_years > 100.0 * v_peek.neg_lifetime_years
+    {
+        0.0
+    } else {
+        1.0
+    };
+
+    // 3. Low-frequency tilt-to-horizontal seismic coupling (g_0 * θ(f)):
+    //    - Effective horizontal ASD >= linear ASD everywhere;
+    //    - At 0.005 Hz on quiet soil / urban floor, tilt-to-horiz exceeds linear seismic trough!
+    let lin_5mhz = Environment::PORTABLE_QUIET.linear_vib_asd_at(0.005);
+    let tilt_5mhz = Environment::PORTABLE_QUIET.tilt_to_horiz_asd_at(0.005);
+    let eff_5mhz = Environment::PORTABLE_QUIET.effective_horiz_vib_asd_at(0.005);
+    let tilt_ok: f64 = if eff_5mhz >= lin_5mhz
+        && tilt_5mhz > 0.5 * lin_5mhz
+        && Environment::PORTABLE_URBAN.tilt_to_horiz_asd_at(0.02)
+            > 10.0 * Environment::PORTABLE_QUIET.tilt_to_horiz_asd_at(0.02)
+    {
+        0.0
+    } else {
+        1.0
+    };
+
+    vec![
+        Check {
+            what: "Diamond D9 silica Q: thick bulk limit 1e-7 & flame vs as-cut >40x",
+            off: thick_err.max(polish_ok),
+            limit: 1e-3,
+        },
+        Check {
+            what: "Diamond D9 UHV/NEG: clean sustains >3 yr vs raw PEEK kills >100x",
+            off: uhv_ok,
+            limit: 0.0,
+        },
+        Check {
+            what: "Diamond D9 seismic tilt: g0*θ low-f coupling & urban >10x quiet",
+            off: tilt_ok,
+            limit: 0.0,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 18] = [
+    let groups: [fn() -> Vec<Check>; 19] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -1433,6 +1499,7 @@ pub fn all() -> Vec<Check> {
         shock_caging_and_root_fem,
         stochastic_twin_and_closure,
         triaxial_cube_corner_and_tensor,
+        uhv_surface_loss_and_tilt_coupling,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));

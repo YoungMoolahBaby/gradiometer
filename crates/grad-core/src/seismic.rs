@@ -9,7 +9,11 @@
 //! `T = 1 / f` (s). Captures both the primary (~0.07 Hz) and secondary (~0.15–0.20 Hz) ocean
 //! microseism peaks that sit directly near sub-Hz gravity gradiometer passbands.
 
+use std::f64::consts::PI;
+
 use serde::{Deserialize, Serialize};
+
+use crate::gravity::G0;
 
 /// Piecewise `(T_min_s, A_dB, B_dB)` table for Peterson (1993) NLNM (`10^((A + B log10 T)/10)`).
 const NLNM_TABLE: &[(f64, f64, f64)] = &[
@@ -142,5 +146,23 @@ impl SeismicProfile {
             }
             Self::MobileChassis => base_ang_asd,
         }
+    }
+
+    /// Diamond D9: Low-frequency tilt-to-horizontal apparent acceleration ASD `a_tilt(f) = g_0 * θ(f)`,
+    /// `(m/s²) / √Hz`, combining Rayleigh surface-wave dispersion (`θ_R = a_z / (2π f v_R)`) and
+    /// Sorrells (1971) barometric / structural floor tilt (`θ_0 / √(f / 0.01 Hz)`).
+    #[must_use]
+    pub fn tilt_to_horiz_asd(&self, freq_hz: f64, scale_floor: f64) -> f64 {
+        let f = freq_hz.max(1e-4);
+        let a_lin = self.linear_asd(f, scale_floor);
+        let (v_rayleigh, theta_at_10mhz) = match self {
+            Self::PetersonNhnm => (200.0, 1.0e-8),  // rural soil v_R=200 m/s + Sorrells barometric tilt
+            Self::IsolatedPier => (1200.0, 3.0e-9), // bedrock concrete pier
+            Self::UrbanBuilding => (100.0, 3.0e-7), // concrete slab flexural waves + wind/HVAC sway
+            Self::MobileChassis => (80.0, 2.0e-5),  // residual stabilized gimbal tilt jitter
+        };
+        let theta_rayleigh = a_lin / (2.0 * PI * f * v_rayleigh);
+        let theta_local = theta_at_10mhz * (0.01 / f).sqrt().min(10.0);
+        G0 * theta_rayleigh.hypot(theta_local)
     }
 }

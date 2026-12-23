@@ -214,6 +214,7 @@ impl GradiometerVariant for SuperconductingSgg {
             mode_separation_ratio: Some(15.0),
             servo: None,
             dissipation: None,
+            vacuum_lifetime: None,
             magnetics: None,
             thermal: None,
             optics: None,

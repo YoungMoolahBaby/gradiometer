@@ -6,7 +6,7 @@ use cortenforge::cf_design::Solid;
 use nalgebra::Matrix3;
 use serde::{Deserialize, Serialize};
 
-use crate::dissipation::DissipationReport;
+use crate::dissipation::{DissipationReport, VacuumLifetimeReport};
 use crate::environment::Environment;
 use crate::magnetics::MagneticsReport;
 use crate::optics::OpticsReport;
@@ -163,8 +163,10 @@ pub struct Scorecard {
     pub mode_separation_ratio: Option<f64>,
     /// First-principles electrostatic force-rebalance & trim servo report (Layer 2B).
     pub servo: Option<ServoTrimReport>,
-    /// First-principles thermoelastic + free-molecular squeeze-film dissipation report (Diamond D1).
+    /// First-principles thermoelastic + free-molecular squeeze-film dissipation report (Diamond D1+D9).
     pub dissipation: Option<DissipationReport>,
+    /// First-principles UHV outgassing & passive SAES NEG getter lifetime report (Diamond D9).
+    pub vacuum_lifetime: Option<VacuumLifetimeReport>,
     /// First-principles EM shielding, eddy-current Q & steel-vehicle magnetic spoofing (Diamond D2).
     pub magnetics: Option<MagneticsReport>,
     /// First-principles multi-shell thermal enclosure & laser heating report (Diamond D5).

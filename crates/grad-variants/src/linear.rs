@@ -313,6 +313,7 @@ impl GradiometerVariant for LinearVertical {
             mode_separation_ratio: Some(trans_hz / self.f0_hz),
             servo: None,
             dissipation: None,
+            vacuum_lifetime: None,
             magnetics: None,
             thermal: None,
             optics: None,

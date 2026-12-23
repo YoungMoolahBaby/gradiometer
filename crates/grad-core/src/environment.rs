@@ -135,6 +135,20 @@ impl Environment {
         self.seismic.linear_asd(freq_hz, self.linear_vib_asd)
     }
 
+    /// Diamond D9: Apparent horizontal acceleration ASD from ground/platform tilt `g_0 * θ(f)`,
+    /// `(m/s²) / sqrt(Hz)` (Rayleigh-wave dispersion + Sorrells barometric/structural tilt).
+    #[must_use]
+    pub fn tilt_to_horiz_asd_at(&self, freq_hz: f64) -> f64 {
+        self.seismic.tilt_to_horiz_asd(freq_hz, self.linear_vib_asd)
+    }
+
+    /// Diamond D9: Combined effective horizontal linear acceleration ASD `sqrt(a_lin² + (g_0 θ)²)`.
+    #[must_use]
+    pub fn effective_horiz_vib_asd_at(&self, freq_hz: f64) -> f64 {
+        self.linear_vib_asd_at(freq_hz)
+            .hypot(self.tilt_to_horiz_asd_at(freq_hz))
+    }
+
     /// Frequency-dependent angular acceleration ASD at `freq_hz`, `(rad/s²) / sqrt(Hz)` (Diamond D4).
     #[must_use]
     pub fn angular_accel_asd_at(&self, freq_hz: f64) -> f64 {
