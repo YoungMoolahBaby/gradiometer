@@ -231,6 +231,8 @@ impl GradiometerVariant for ColdAtomQuantum {
             servo: None,
             dissipation: None,
             magnetics: None,
+            thermal: None,
+            optics: None,
             noise,
             warnings,
         }

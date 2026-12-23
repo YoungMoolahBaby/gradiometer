@@ -20,8 +20,10 @@ use grad_core::gravity::{EOTVOS, G0, MM};
 use grad_core::magnetics::{MagneticShieldSpec, MagneticsReport, analyze_crossed_bar_magnetics};
 use grad_core::materials::{FUSED_SILICA, INVAR_36, Material, TUNGSTEN};
 use grad_core::noise::{DampingModel, ReadoutModel, boxcar_rms, torsional_thermal_torque_asd};
+use grad_core::optics::{OpticalReadoutSpec, OpticsReport, analyze_crossed_bar_optics};
 use grad_core::self_gravity::analyze_housing;
 use grad_core::servo::{ElectrostaticActuatorSpec, analyze_crossed_bar_servo};
+use grad_core::thermal::{ThermalEnclosureSpec, ThermalReport, analyze_crossed_bar_thermal};
 use grad_core::tolerance::{FabricationGrade, Rng, ToleranceStats};
 use grad_core::variant::{GradiometerVariant, NoiseBudget, Scorecard, TensorChannel};
 
@@ -60,6 +62,10 @@ pub struct CrossedBarTorsion {
     pub chamber_pressure_pa: f64,
     /// Multi-shell Mu-Metal magnetic shielding & Invar degaussing specification (Diamond D2).
     pub magnetic_shield: MagneticShieldSpec,
+    /// First-principles optical homodyne/FP readout specification (Diamond D5).
+    pub optical_readout: OpticalReadoutSpec,
+    /// Multi-shell radiative + conductive thermal enclosure specification (Diamond D5).
+    pub thermal_enclosure: ThermalEnclosureSpec,
     pub voxel_mm: f64,
 }
 
@@ -91,6 +97,8 @@ impl CrossedBarTorsion {
             actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
             chamber_pressure_pa: 1.0e-4, // 7.5e-7 Torr sealed ConFlat + passive SAES NEG getter
             magnetic_shield: MagneticShieldSpec::DUAL_MUMETAL_DEGAUSSED,
+            optical_readout: OpticalReadoutSpec::COMPACT_HOMODYNE_1550NM,
+            thermal_enclosure: ThermalEnclosureSpec::FIELD_PORTABLE_VACUUM_GOLD,
             voxel_mm: 4.0,
         }
     }
@@ -122,6 +130,8 @@ impl CrossedBarTorsion {
             actuator: ElectrostaticActuatorSpec::PRECISION_GOLD_WIDE_GAP,
             chamber_pressure_pa: 1.0e-4,
             magnetic_shield: MagneticShieldSpec::DUAL_MUMETAL_DEGAUSSED,
+            optical_readout: OpticalReadoutSpec::COMPACT_HOMODYNE_1550NM,
+            thermal_enclosure: ThermalEnclosureSpec::ACTIVE_OVENIZED_PORTAL,
             voxel_mm: 6.0,
         }
     }
@@ -249,6 +259,50 @@ impl CrossedBarTorsion {
             modal.f_torsion_hz,
             500.0,
             3.0,
+        )
+    }
+
+    /// Full Diamond D5 first-principles optical homodyne/FP readout & RP back-action report.
+    #[must_use]
+    pub fn optics_report(&self, dwell_s: f64) -> OpticsReport {
+        let modal = self.modal_6dof();
+        analyze_crossed_bar_optics(
+            &self.optical_readout,
+            self.bar_length_m,
+            self.bar_inertia_zz(),
+            self.quadrupole_moment(),
+            modal.f_torsion_hz,
+            dwell_s,
+        )
+    }
+
+    /// Full Diamond D5 multi-shell radiative + conductive thermal enclosure & laser heating report.
+    #[must_use]
+    pub fn thermal_report(
+        &self,
+        env: &Environment,
+        dwell_s: f64,
+        chamber_mass_kg: f64,
+        absorbed_laser_power_w: f64,
+    ) -> ThermalReport {
+        let r_in_mm = self.bar_length_m * 500.0 + self.bob_radius_mm() + 18.0;
+        analyze_crossed_bar_thermal(
+            &self.thermal_enclosure,
+            env,
+            dwell_s,
+            r_in_mm + 4.0,
+            4.0,
+            chamber_mass_kg,
+            &self.housing_material,
+            &self.flexure_material,
+            &self.mass_material,
+            self.bar_length_m,
+            self.end_mass_kg,
+            self.bob_radius_mm(),
+            self.ribbon_height_mm,
+            self.ribbon_width_mm,
+            self.ribbon_thickness_mm,
+            absorbed_laser_power_w,
         )
     }
 
@@ -396,16 +450,9 @@ impl GradiometerVariant for CrossedBarTorsion {
             None,
         );
 
-        // Readout floor (optical readout of differential tip gap at radius L/2):
-        // δΓ_read = (ω0² / (quad_ratio * L)) * δx_read
-        let readout_e = boxcar_rms(
-            |f| {
-                let a_eq = self.readout.equiv_accel_asd(f0, f);
-                (a_eq / (quad_ratio * self.bar_length_m)) / EOTVOS
-            },
-            dwell_s,
-            None,
-        );
+        // First-principles Diamond D5 optical readout (shot + laser freq + RIN + electronics)
+        let optics = self.optics_report(dwell_s);
+        let readout_e = optics.readout_noise_e;
 
         // Raw untrimmed machining Monte Carlo (Gate 1) -> First-principles Layer 2B electrostatic trim!
         let (raw_lin, raw_ang) = self.run_raw_tolerance_mc(mc_samples);
@@ -437,7 +484,7 @@ impl GradiometerVariant for CrossedBarTorsion {
             None,
         );
 
-        // Self-gravity + thermal drift (Gate 3)
+        // Self-gravity + Diamond D5 first-principles multi-shell thermal enclosure + laser drift
         let sg = analyze_housing(
             &self.housing_solid(),
             &self.housing_material,
@@ -445,14 +492,16 @@ impl GradiometerVariant for CrossedBarTorsion {
             &Point3::origin(),
             &Vector3::x(),
         );
-        let sg_drift_e = sg.drift_e(env.delta_temp_k, env.grad_temp_k);
+        let thermal = self.thermal_report(env, dwell_s, sg.housing_mass_kg, optics.absorbed_power_w);
+        let eff_grad_temp_k = thermal.chamber_grad_temp_k.hypot(thermal.bar_laser_drift_k);
+        let sg_drift_e = sg.drift_e(thermal.chamber_delta_temp_k, thermal.chamber_grad_temp_k);
 
         // No 1g loading on torsion axis! Residual thermal drift comes from:
         // 1. Flexure dE/dT acting on static ambient gradient bias (~100 E)
         let beta_k = self.flexure_material.tc_modulus.abs();
-        let stiffness_drift_e = self.ambient_bias_e * beta_k * env.grad_temp_k;
+        let stiffness_drift_e = self.ambient_bias_e * beta_k * eff_grad_temp_k;
         // 2. Asymmetric bar expansion shifting COM coupled to residual platform tilt * g0
-        let dr_th = self.flexure_material.cte * (0.5 * self.bar_length_m) * env.grad_temp_k;
+        let dr_th = self.flexure_material.cte * (0.5 * self.bar_length_m) * eff_grad_temp_k;
         let tilt_com_drift_e =
             (self.bar_mass_kg() * G0 * self.level_tilt_rad * dr_th / q_mom) / EOTVOS;
 
@@ -462,7 +511,8 @@ impl GradiometerVariant for CrossedBarTorsion {
         .sqrt();
         let centrifugal_e = env.centrifugal_residual_e();
 
-        // Layer 2B DAC + gold patch-potential back-action enters `excess_e` directly!
+        // Layer 2B DAC/patch-potential + Diamond D5 optical radiation-pressure back-action!
+        let excess_e = servo.back_action_noise_e.hypot(optics.rp_back_action_e);
         let noise = NoiseBudget::from_terms(
             thermal_e,
             readout_e,
@@ -470,7 +520,7 @@ impl GradiometerVariant for CrossedBarTorsion {
             angular_vib_e,
             centrifugal_e,
             thermal_drift_e,
-            servo.back_action_noise_e,
+            excess_e,
         );
 
         let pairs = if self.full_tensor_3axis { 3.0 } else { 1.0 };
@@ -519,6 +569,8 @@ impl GradiometerVariant for CrossedBarTorsion {
             servo: Some(servo),
             dissipation: Some(diss),
             magnetics: Some(mag),
+            thermal: Some(thermal),
+            optics: Some(optics),
             noise,
             warnings,
         }

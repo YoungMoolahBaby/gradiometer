@@ -314,6 +314,8 @@ impl GradiometerVariant for LinearVertical {
             servo: None,
             dissipation: None,
             magnetics: None,
+            thermal: None,
+            optics: None,
             noise,
             warnings,
         }

@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::dissipation::DissipationReport;
 use crate::environment::Environment;
 use crate::magnetics::MagneticsReport;
+use crate::optics::OpticsReport;
 use crate::servo::ServoTrimReport;
+use crate::thermal::ThermalReport;
 
 /// Which component(s) of the gravity gradient tensor `Γ` an architecture senses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,6 +165,10 @@ pub struct Scorecard {
     pub dissipation: Option<DissipationReport>,
     /// First-principles EM shielding, eddy-current Q & steel-vehicle magnetic spoofing (Diamond D2).
     pub magnetics: Option<MagneticsReport>,
+    /// First-principles multi-shell thermal enclosure & laser heating report (Diamond D5).
+    pub thermal: Option<ThermalReport>,
+    /// First-principles optical homodyne/FP readout & radiation-pressure report (Diamond D5).
+    pub optics: Option<OpticsReport>,
     /// Noise & drift budget over `dwell_s`, E.
     pub noise: NoiseBudget,
     /// Key design feasibility / warning flags (empty = clean).

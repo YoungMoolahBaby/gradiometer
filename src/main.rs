@@ -16,6 +16,7 @@ use grad_core::gravity::point_mass;
 use grad_core::magnetics::{MagneticShieldSpec, analyze_crossed_bar_magnetics};
 use grad_core::materials::FUSED_SILICA;
 use grad_core::seismic::{nhnm_asd, nlnm_asd};
+use grad_core::thermal::{ThermalEnclosureSpec, analyze_crossed_bar_thermal};
 use grad_core::tolerance::Rng;
 use grad_core::twin::{DigitalTwinConfig, run_closed_loop_twin};
 use grad_core::variant::{GradiometerVariant, export_solid_stl};
@@ -319,6 +320,56 @@ fn main() {
         println!(
             "  1800 kg steel SUV @ 3 m mag spoof: {:.2e} E shielded vs {:.3} E unshielded | Un-degaussed 3 mT Invar Q_eddy -> {:.0}",
             mg.vehicle_mag_spoof_e, mg.unshielded_spoof_e, unsh.q_eddy
+        );
+    }
+    if let (Some(op), Some(th)) = (o.optics, o.thermal) {
+        let bare = analyze_crossed_bar_thermal(
+            &ThermalEnclosureSpec::BARE_OXIDIZED_UNCOATED,
+            &Environment::PORTABLE_QUIET,
+            60.0,
+            d.bar_length_m * 500.0 + d.bob_radius_mm() + 22.0,
+            4.0,
+            o.housing_mass_kg / 3.0,
+            &d.housing_material,
+            &d.flexure_material,
+            &d.mass_material,
+            d.bar_length_m,
+            d.end_mass_kg,
+            d.bob_radius_mm(),
+            d.ribbon_height_mm,
+            d.ribbon_width_mm,
+            d.ribbon_thickness_mm,
+            op.absorbed_power_w,
+        );
+        println!("\n=== Diamond D5: Optical Homodyne/FP Readout & Multi-Shell Thermal Enclosure ===");
+        println!(
+            "  1550 nm Homodyne ({:.2} mW, η=0.85): shot={:.2e} m/√Hz | tot@f0={:.2e} m/√Hz | SQL={:.3} ħ",
+            op.laser_power_w * 1e3,
+            op.shot_noise_m_rthz,
+            op.total_disp_asd_at_f0_m_rthz,
+            op.sql_product_over_hbar
+        );
+        println!(
+            "  Readout = {:.4} E | RP back-action = {:.2e} E | P_abs = {:.1} nW | P_opt = {:.2} mW",
+            op.readout_noise_e,
+            op.rp_back_action_e,
+            op.absorbed_power_w * 1e9,
+            op.optimal_power_w * 1e3
+        );
+        println!(
+            "  Gold vac-gap thermal cascade: τ_out={:.1} min | τ_ch={:.1} hr | τ_bar={:.1} min | 10m gust |H|={:.2e}",
+            th.tau_outer_s / 60.0,
+            th.tau_chamber_s / 3600.0,
+            th.tau_bar_s / 60.0,
+            th.gust_attenuation
+        );
+        println!(
+            "  Derived 60 s dwell (10 K diurnal): ΔT={:.2} mK (bare {:.1} mK) | ∇T={:.3} mK | laser ΔT={:.2} µK | P_TEC={:.1} W",
+            th.chamber_delta_temp_k * 1e3,
+            bare.chamber_delta_temp_k * 1e3,
+            th.chamber_grad_temp_k * 1e3,
+            th.bar_laser_temp_rise_k * 1e6,
+            th.active_power_w
         );
     }
 

@@ -25,8 +25,9 @@ CortenForge 0.10.0.
 | Diamond D2 | Electromagnetic coupling: Sumner coaxial dual Mu-Metal (`S_B = 4415`, `72.9 dB`), tungsten eddy-current `Q_eddy = 4.25e13`, and 1,800 kg steel SUV magnetic spoof crushed `0.829 E -> 1.88e-5 E` | done 2026-12-22 |
 | Diamond D3 | True 3D solid-to-solid Newtonian self-gravity (`25,976 × 14,952` = 388M voxel pairs: flanged chamber + 0.85 mm yokes -> 3D bar): static bias `-0.0000 E`, grav spring `+6.34e-11 N·m/rad`, yoke offset `0.004 E/µm`, Invar CTE drift `< 1e-5 E/mK` | done 2026-12-22 |
 | Diamond D4 | Exact USGS Peterson (1993) NLNM/NHNM piecewise seismic PSD wired across all 6 variants (`0.03 Hz` trough vs `0.15 Hz` ocean microseism vs `1.0 Hz` carrier) + zero-warning Clippy gate + GitHub Actions CI | done 2026-12-22 |
+| Diamond D5 | First-principles 1550 nm optical homodyne/FP readout (exact SQL `1.085 ħ`, `1.51 fm/√Hz` shot, `6.6e-8 E` RP back-action) + 3-node multi-shell radiative/conductive thermal enclosure (`τ_ch = 18.2 hr`, derived `ΔT = 3.83 mK`, `∇T = 1.79 mK`, `38 µK` laser heating) + electrode-yoke U-bridge CAD clearance fix (94/94 checks) | done 2026-12-22 |
 
-## Key Physics Findings (all numbers from `cargo run`, 2026-12-22, 38/38 checks passing)
+## Key Physics Findings (all numbers from `cargo run`, 2026-12-22, 94/94 checks passing)
 
 1. **Static vertical springs hit a $1g$ thermoelastic wall (`linear` & `gas`):**
    Supporting Earth's $g_0$ creates a $g_0/B \approx 2\times 10^{10}\text{ E}$ internal bias. Even a
@@ -53,3 +54,4 @@ CortenForge 0.10.0.
 - **D2 (done, 81/81 checks):** Dual 1 mm Mu-Metal shielding (`72.9 dB`) + degaussed Invar-36 -> `Q_eddy = 4.25e13` and steel-SUV magnetic spoofing crushed `44,000×` (`0.829 E -> 1.88e-5 E`).
 - **D3 (done, 85/85 checks):** 388M-pair 3D solid-to-solid Newtonian integration of real flanged chamber + 0.85 mm yokes onto 3D bar -> proves zero static bias, negligible `9.7e-8 κ` grav negative spring, `0.004 E/µm` yoke sensitivity, and `< 1e-5 E/mK` Invar CTE drift.
 - **D4 (done, 89/89 checks):** Exact USGS Peterson (1993) NLNM/NHNM seismic PSD across all 6 variants (`0.03 Hz` trough `1.54e-7` vs `0.15 Hz` microseism `6.22e-6 m/s²/√Hz`) + zero-warning `clippy -D warnings` + `.github/workflows/ci.yml`.
+- **D5 (done, 94/94 checks):** First-principles 1550 nm optical homodyne/FP readout (`1.51 fm/√Hz` shot, `1.085 ħ` SQL, `0.0002 E` readout, `6.59e-8 E` RP back-action, `50 nW` mirror absorption) + 3-node multi-shell gold vacuum-gap thermal enclosure (`τ_ch = 18.2 hr`, 10-min gust `|H| = 3.10e-5`, derived `ΔT = 3.83 mK` vs `14.4 mK` bare, `∇T = 1.79 mK`, `38.1 µK` laser rise, `0 W` passive). D3 caught & fixed an electrode-yoke U-bridge interference on the compact 80 g optimized bob (`0.0057 E` quiet @ 60 s, `0.008 E` @ 5 s corridor sweep).

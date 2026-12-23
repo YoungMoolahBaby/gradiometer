@@ -152,14 +152,21 @@ pub fn build_electrode_yoke_solid(d: &CrossedBarTorsion) -> Solid {
         .translate(Vector3::new(0.0, y_center, 0.0));
     let pad_neg = Solid::cuboid(Vector3::new(pad_half, 0.5 * pad_thick, pad_half))
         .translate(Vector3::new(0.0, -y_center, 0.0));
-    // Lower U-bridge yoke connecting both pads rigidly to the chamber floor (clears bob below)
-    let z_bridge = -(pad_half + 4.0);
-    let bridge = Solid::cuboid(Vector3::new(pad_half, y_center + 0.5 * pad_thick, 2.5))
+    // Lower U-bridge yoke connecting both pads rigidly to the chamber floor (clears bob below
+    // regardless of whether bob radius exceeds pad_half!)
+    let bridge_top_z = -(r_bob.max(pad_half) + 2.0);
+    let bridge_half_h = 2.5;
+    let z_bridge = bridge_top_z - bridge_half_h;
+    let bridge = Solid::cuboid(Vector3::new(pad_half, y_center + 0.5 * pad_thick, bridge_half_h))
         .translate(Vector3::new(0.0, 0.0, z_bridge));
-    let leg_pos = Solid::cuboid(Vector3::new(pad_half, 0.5 * pad_thick, 4.5))
-        .translate(Vector3::new(0.0, y_center, -(pad_half + 1.0)));
-    let leg_neg = Solid::cuboid(Vector3::new(pad_half, 0.5 * pad_thick, 4.5))
-        .translate(Vector3::new(0.0, -y_center, -(pad_half + 1.0)));
+    let leg_top = -pad_half + 1.0;
+    let leg_bot = z_bridge;
+    let leg_half_h = 0.5 * (leg_top - leg_bot);
+    let leg_z = 0.5 * (leg_top + leg_bot);
+    let leg_pos = Solid::cuboid(Vector3::new(pad_half, 0.5 * pad_thick, leg_half_h))
+        .translate(Vector3::new(0.0, y_center, leg_z));
+    let leg_neg = Solid::cuboid(Vector3::new(pad_half, 0.5 * pad_thick, leg_half_h))
+        .translate(Vector3::new(0.0, -y_center, leg_z));
 
     pad_pos.union(pad_neg).union(bridge).union(leg_pos).union(leg_neg)
 }
@@ -288,8 +295,10 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
     let r_bob = design.bob_radius_mm();
     let r_arm = design.bar_length_m * 500.0;
     let r_in = r_arm + r_bob + 18.0;
-    // Evaluate yoke SDF right at the bob's +Y apex `(0, r_bob, 0)` -> exact electrode gap!
+    // Evaluate yoke SDF right at the bob's +Y apex `(0, r_bob, 0)` -> exact electrode gap,
+    // and at the bob's -Z bottom `(0, 0, -r_bob)` -> verify U-bridge clearance!
     let measured_electrode_gap_mm = yoke_solid.evaluate(&Point3::new(0.0, r_bob, 0.0));
+    let bob_bottom_to_bridge_mm = yoke_solid.evaluate(&Point3::new(0.0, 0.0, -r_bob));
     let bob_to_chamber_wall_mm = r_in - (r_arm + r_bob);
     let hub_hh = match design.topology {
         SuspensionTopology::TautBand {
@@ -304,6 +313,7 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
         bob_to_chamber_wall_mm,
         bar_to_endcap_mm,
         all_clear: (measured_electrode_gap_mm - design.actuator.gap_mm).abs() < 0.02
+            && bob_bottom_to_bridge_mm >= 1.5
             && bob_to_chamber_wall_mm >= 15.0
             && bar_to_endcap_mm >= 5.0,
     };

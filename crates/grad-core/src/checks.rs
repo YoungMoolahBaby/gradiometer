@@ -22,11 +22,17 @@ use crate::gravity::{EOTVOS, G0, K_B, Lumps, MM, Pull, point_mass};
 use crate::magnetics::{
     MagneticShieldSpec, analyze_crossed_bar_magnetics, vehicle_magnetic_dipole,
 };
-use crate::materials::{AL_6061, FUSED_SILICA};
+use crate::materials::{AL_6061, FUSED_SILICA, INVAR_36, TUNGSTEN};
 use crate::noise::{DampingModel, ROOM_TEMP_K, boxcar_rms, linear_thermal_accel_asd};
+use crate::optics::{HBAR, OpticalReadoutSpec, OpticsTopology, analyze_crossed_bar_optics};
 use crate::seismic::{nhnm_asd, nhnm_db, nlnm_asd, nlnm_db};
 use crate::self_gravity::{analyze_lumps, scale_lumps_constant_mass};
 use crate::servo::{ElectrostaticActuatorSpec, analyze_crossed_bar_servo};
+use crate::thermal::{
+    STEFAN_BOLTZMANN, ThermalEnclosureSpec, analyze_crossed_bar_thermal,
+    cylindrical_gradient_attenuation, grey_body_effective_emissivity, radiative_conductance_w_k,
+    thermal_cascade_transfer_mags,
+};
 use crate::tolerance::Rng;
 use crate::twin::{DigitalTwinConfig, run_closed_loop_twin};
 
@@ -939,10 +945,166 @@ fn seismic_peterson_psd() -> Vec<Check> {
     ]
 }
 
+fn optics_and_thermal_enclosure() -> Vec<Check> {
+    // 1. Exact Heisenberg / Standard Quantum Limit: sqrt(S_x^shot * S_F^RP,q) = ħ / sqrt(η)
+    //    Must hold identically for single-bounce homodyne AND high-finesse Fabry-Pérot!
+    let mut ideal = OpticalReadoutSpec::COMPACT_HOMODYNE_1550NM;
+    ideal.photodiode_qe = 1.0;
+    let sql_ideal =
+        (ideal.shot_noise_asd_m_rthz() * ideal.quantum_rp_force_asd_n_rthz()) / HBAR;
+
+    let fp = OpticalReadoutSpec::FABRY_PEROT_F50;
+    let sql_fp = (fp.shot_noise_asd_m_rthz() * fp.quantum_rp_force_asd_n_rthz()) / HBAR;
+    let expected_fp_sql = 1.0 / fp.photodiode_qe.sqrt();
+    let sql_err = (sql_ideal - 1.0)
+        .abs()
+        .max((sql_fp / expected_fp_sql - 1.0).abs());
+
+    // 2. Exact quantum power & finesse scaling: 4x power -> 0.5x shot, 2x RP;
+    //    FP gain g = 2F/π scales shot by 1/g and RP by g.
+    let mut p4 = ideal;
+    p4.laser_power_w *= 4.0;
+    let shot_scale_err = (p4.shot_noise_asd_m_rthz() / (0.5 * ideal.shot_noise_asd_m_rthz()) - 1.0).abs();
+    let rp_scale_err =
+        (p4.quantum_rp_force_asd_n_rthz() / (2.0 * ideal.quantum_rp_force_asd_n_rthz()) - 1.0).abs();
+    let mut fp_same_p = ideal;
+    fp_same_p.topology = OpticsTopology::FabryPerot { finesse: 50.0 };
+    let g_fp = 100.0 / PI;
+    let fp_scale_err = (fp_same_p.shot_noise_asd_m_rthz()
+        / (ideal.shot_noise_asd_m_rthz() / g_fp)
+        - 1.0)
+        .abs()
+        .max(
+            (fp_same_p.quantum_rp_force_asd_n_rthz()
+                / (ideal.quantum_rp_force_asd_n_rthz() * g_fp)
+                - 1.0)
+                .abs(),
+        );
+
+    // 3. Exact Stefan-Boltzmann radiative conductance & concentric grey-body limit:
+    //    Parallel plates (A_in / A_out = 1, ε1 = ε2 = ε) -> ε_eff = ε / (2 - ε).
+    let eps = 0.05;
+    let eps_eff = grey_body_effective_emissivity(eps, eps, 1.0);
+    let exact_eps_eff = eps / (2.0 - eps);
+    let g_rad = radiative_conductance_w_k(eps_eff, 0.2, 300.0);
+    let exact_g_rad = 4.0 * exact_eps_eff * STEFAN_BOLTZMANN * 300.0_f64.powi(3) * 0.2;
+    let rad_err = (eps_eff / exact_eps_eff - 1.0)
+        .abs()
+        .max((g_rad / exact_g_rad - 1.0).abs());
+
+    // 4. Exact 3-node complex thermal RC cascade:
+    //    - DC (f = 0): energy conservation => |H_outer| = |H_chamber| = |H_bar| = 1.0
+    //    - High frequency (f >> 1/(2πτ)): exact asymptotic 1-pole, 2-pole, 3-pole rolloff!
+    let (h1_dc, h2_dc, h3_dc) = thermal_cascade_transfer_mags(100.0, 1.0, 200.0, 0.2, 10.0, 0.05, 0.0);
+    let dc_err = (h1_dc - 1.0)
+        .abs()
+        .max((h2_dc - 1.0).abs())
+        .max((h3_dc - 1.0).abs());
+    let f_hi = 100.0;
+    let w_hi = 2.0 * PI * f_hi;
+    let (h1_hi, h2_hi, h3_hi) =
+        thermal_cascade_transfer_mags(100.0, 1.0, 200.0, 0.2, 10.0, 0.05, f_hi);
+    let asymp1 = 1.0 / (w_hi * 100.0);
+    let asymp2 = (1.0 * 0.2) / (w_hi * w_hi * 100.0 * 200.0);
+    let asymp3 = (1.0 * 0.2 * 0.05) / (w_hi.powi(3) * 100.0 * 200.0 * 10.0);
+    let hi_err = (h1_hi / asymp1 - 1.0)
+        .abs()
+        .max((h2_hi / asymp2 - 1.0).abs())
+        .max((h3_hi / asymp3 - 1.0).abs());
+
+    // 5. Cylindrical Biot gradient homogenization + gold vs bare-oxidized thermal isolation:
+    //    At Bi_θ = 1 (h R² = k t), attenuation must equal exact 0.5; gold vac-gap beats bare > 5x!
+    let bi1_err = (cylindrical_gradient_attenuation(10.0, 0.1, 0.01, 10.0) - 0.5).abs();
+    let op = analyze_crossed_bar_optics(
+        &OpticalReadoutSpec::COMPACT_HOMODYNE_1550NM,
+        0.18,
+        5.0e-4,
+        4.9e-4,
+        0.30,
+        60.0,
+    );
+    let th_gold = analyze_crossed_bar_thermal(
+        &ThermalEnclosureSpec::FIELD_PORTABLE_VACUUM_GOLD,
+        &Environment::PORTABLE_QUIET,
+        60.0,
+        110.0,
+        4.0,
+        2.5,
+        &INVAR_36,
+        &FUSED_SILICA,
+        &TUNGSTEN,
+        0.18,
+        0.045,
+        8.2,
+        26.0,
+        2.6,
+        0.060,
+        op.absorbed_power_w,
+    );
+    let th_bare = analyze_crossed_bar_thermal(
+        &ThermalEnclosureSpec::BARE_OXIDIZED_UNCOATED,
+        &Environment::PORTABLE_QUIET,
+        60.0,
+        110.0,
+        4.0,
+        2.5,
+        &INVAR_36,
+        &FUSED_SILICA,
+        &TUNGSTEN,
+        0.18,
+        0.045,
+        8.2,
+        26.0,
+        2.6,
+        0.060,
+        op.absorbed_power_w,
+    );
+    let gold_wins_ok = if th_bare.gust_attenuation > 10.0 * th_gold.gust_attenuation
+        && th_bare.chamber_grad_temp_k > 5.0 * th_gold.chamber_grad_temp_k
+        && th_bare.chamber_delta_temp_k > 2.0 * th_gold.chamber_delta_temp_k
+        && th_gold.chamber_delta_temp_k < 0.015
+        && th_gold.chamber_grad_temp_k < 0.005
+        && th_gold.bar_laser_temp_rise_k < 1.0e-4
+        && op.readout_noise_e < 0.01
+    {
+        0.0
+    } else {
+        1.0
+    };
+
+    vec![
+        Check {
+            what: "Diamond D5 optics: exact Heisenberg SQL sqrt(S_x*S_F) = ħ/sqrt(η)",
+            off: sql_err,
+            limit: 1e-12,
+        },
+        Check {
+            what: "Diamond D5 optics: shot/RP scaling vs power & Fabry-Pérot finesse",
+            off: shot_scale_err.max(rp_scale_err).max(fp_scale_err),
+            limit: 1e-12,
+        },
+        Check {
+            what: "Diamond D5 thermal: grey-body radiative conductance 4 ε_eff σ T³ A",
+            off: rad_err,
+            limit: 1e-12,
+        },
+        Check {
+            what: "Diamond D5 thermal: 3-node RC cascade DC unity & 1/2/3-pole rolloff",
+            off: dc_err.max(hi_err),
+            limit: 1e-4,
+        },
+        Check {
+            what: "Diamond D5 thermal: Biot=1 exact 0.5 & gold beats bare >10x gust/>5x grad",
+            off: bi1_err.max(gold_wins_ok),
+            limit: 1e-12,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 14] = [
+    let groups: [fn() -> Vec<Check>; 15] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -957,6 +1119,7 @@ pub fn all() -> Vec<Check> {
         dissipation_and_vacuum,
         magnetics_and_shielding,
         seismic_peterson_psd,
+        optics_and_thermal_enclosure,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));
