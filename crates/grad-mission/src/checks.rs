@@ -150,15 +150,24 @@ pub fn all() -> Vec<Check> {
     } else {
         1.0
     };
+    let triaxial_bad = if o
+        .triaxial
+        .is_some_and(|tr| tr.triaxial_1g_safe && tr.edgewise_safety_factor >= c.min_safety_factor)
+    {
+        0.0
+    } else {
+        1.0
+    };
     let violation = (c.min_f0_hz - m6.f_torsion_hz)
         .max(c.min_mode_separation - m6.mode_separation_ratio)
         .max(c.min_safety_factor - m6.axial_safety_factor)
         .max(total_mass - c.max_total_head_mass_kg)
         .max(servo_bad)
         .max(shock_bad)
+        .max(triaxial_bad)
         .max(0.0);
     checks.push(Check {
-        what: "Gate 4 optimizer satisfies SWaP-mass/f0/SF/5x-mode/servo/30g-shock",
+        what: "Gate 4 optimizer satisfies SWaP/f0/5x/servo/30g/triaxial-1g",
         off: violation,
         limit: 0.0,
     });

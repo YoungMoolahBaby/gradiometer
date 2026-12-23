@@ -307,6 +307,7 @@ impl GradiometerVariant for GeometricAntiSpring {
             thermal: None,
             optics: None,
             shock: None,
+            triaxial: None,
             system_power_w: None,
             noise,
             warnings,

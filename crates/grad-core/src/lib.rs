@@ -20,5 +20,6 @@ pub mod servo;
 pub mod shock;
 pub mod thermal;
 pub mod tolerance;
+pub mod triaxial;
 pub mod twin;
 pub mod variant;

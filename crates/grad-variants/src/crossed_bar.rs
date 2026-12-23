@@ -26,6 +26,7 @@ use grad_core::servo::{ElectrostaticActuatorSpec, analyze_crossed_bar_servo};
 use grad_core::shock::{CagingSpec, ShockAndCagingReport, analyze_shock_and_caging};
 use grad_core::thermal::{ThermalEnclosureSpec, ThermalReport, analyze_crossed_bar_thermal};
 use grad_core::tolerance::{FabricationGrade, Rng, ToleranceStats};
+use grad_core::triaxial::{TriaxialReport, analyze_triaxial_crossed_bar};
 use grad_core::variant::{GradiometerVariant, NoiseBudget, Scorecard, TensorChannel};
 
 /// Design parameters for a monolithic crossed-bar scissors gradiometer.
@@ -83,9 +84,9 @@ impl CrossedBarTorsion {
             name: "Crossed-Bar Torsion (Fused Silica, 3-Axis FT)",
             bar_length_m: 0.24,      // 240 mm bars fit cleanly in a ~300 mm portable head
             end_mass_kg: 0.050,      // 50 g tungsten end-bobs (100 g/bar, 200 g/pair)
-            ribbon_height_mm: 28.0,  // monolithic fused-silica taut-band ribbons
-            ribbon_width_mm: 3.0,
-            ribbon_thickness_mm: 0.080, // 80 µm fused-silica ribbon
+            ribbon_height_mm: 22.0,  // wide monolithic fused-silica taut-band (edge-wise 1g SF >= 3!)
+            ribbon_width_mm: 9.5,
+            ribbon_thickness_mm: 0.055, // 55 µm fused-silica ribbon
             topology: SuspensionTopology::TautBand {
                 preload_n: 3.0,          // > M g0 (~1.1 N) so all 3 orthogonal axes stay taut!
                 hub_half_height_mm: 12.0,
@@ -309,6 +310,28 @@ impl CrossedBarTorsion {
             self.actuator.gap_mm,
             self.chamber_inner_radius_mm() + self.chamber_wall_mm,
             self.chamber_wall_mm,
+        )
+    }
+
+    /// Full Diamond D8 true 3-axis cube-corner mechanics (transverse-1g edge-wise sag & stress,
+    /// 6→5 tensor conditioning, and ±0.05° frame misalignment calibration).
+    #[must_use]
+    pub fn triaxial_report(&self, grad_temp_k: f64) -> TriaxialReport {
+        let preload_n = match self.topology {
+            SuspensionTopology::TautBand { preload_n, .. } => preload_n,
+            SuspensionTopology::TopHanging { .. } => self.bar_mass_kg() * G0,
+        };
+        analyze_triaxial_crossed_bar(
+            &self.flexure_material,
+            self.bar_mass_kg(),
+            self.quadrupole_moment(),
+            preload_n,
+            self.ribbon_height_mm,
+            self.ribbon_width_mm,
+            self.ribbon_thickness_mm,
+            self.level_tilt_rad,
+            grad_temp_k,
+            0.05, // ±0.05° BOM orthogonality spec on 08_triaxial_frame
         )
     }
 
@@ -578,9 +601,14 @@ impl GradiometerVariant for CrossedBarTorsion {
         );
         let thermal = self.thermal_report(env, dwell_s, sg.housing_mass_kg, optics.absorbed_power_w);
         let eff_grad_temp_k = thermal.chamber_grad_temp_k.hypot(thermal.bar_laser_drift_k);
+        let triaxial = if self.full_tensor_3axis {
+            Some(self.triaxial_report(eff_grad_temp_k))
+        } else {
+            None
+        };
         let sg_drift_e = sg.drift_e(thermal.chamber_delta_temp_k, thermal.chamber_grad_temp_k);
 
-        // No 1g loading on torsion axis! Residual thermal drift comes from:
+        // No direct axial 1g wall on torsion axis! Residual thermal drift comes from:
         // 1. Flexure dE/dT acting on static ambient gradient bias (~100 E)
         let beta_k = self.flexure_material.tc_modulus.abs();
         let stiffness_drift_e = self.ambient_bias_e * beta_k * eff_grad_temp_k;
@@ -588,10 +616,13 @@ impl GradiometerVariant for CrossedBarTorsion {
         let dr_th = self.flexure_material.cte * (0.5 * self.bar_length_m) * eff_grad_temp_k;
         let tilt_com_drift_e =
             (self.bar_mass_kg() * G0 * self.level_tilt_rad * dr_th / q_mom) / EOTVOS;
+        // 3. Diamond D8: Cube-corner edge-wise transverse 1g dE/dT drift coupled via level tilt
+        let trans_1g_drift_e = triaxial.map_or(0.0, |t| t.transverse_1g_drift_e);
 
         let thermal_drift_e = (sg_drift_e.powi(2)
             + stiffness_drift_e.powi(2)
-            + tilt_com_drift_e.powi(2))
+            + tilt_com_drift_e.powi(2)
+            + trans_1g_drift_e.powi(2))
         .sqrt();
         let centrifugal_e = env.centrifugal_residual_e();
 
@@ -640,6 +671,15 @@ impl GradiometerVariant for CrossedBarTorsion {
             ));
         }
 
+        if let Some(tr) = triaxial
+            && !tr.triaxial_1g_safe
+        {
+            warnings.push(format!(
+                "triaxial 1g margin low (edge sag={:.3}mm, edge SF={:.2})",
+                tr.edgewise_sag_mm, tr.edgewise_safety_factor
+            ));
+        }
+
         Scorecard {
             variant_id: self.id.to_string(),
             variant_name: self.name.to_string(),
@@ -665,6 +705,7 @@ impl GradiometerVariant for CrossedBarTorsion {
             thermal: Some(thermal),
             optics: Some(optics),
             shock: Some(shock),
+            triaxial,
             system_power_w: Some(system_power_w),
             noise,
             warnings,

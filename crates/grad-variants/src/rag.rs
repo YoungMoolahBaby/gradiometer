@@ -318,6 +318,7 @@ impl GradiometerVariant for RotatingAccelerometer {
             thermal: None,
             optics: None,
             shock: None,
+            triaxial: None,
             system_power_w: Some(85.0), // 3 precision spin motors + optical encoders + oven
             noise,
             warnings,

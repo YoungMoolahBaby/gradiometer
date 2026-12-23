@@ -8,7 +8,10 @@ use grad_core::gravity::{EOTVOS, G0, Lumps, MM};
 use grad_core::variant::GradiometerVariant;
 
 use crate::crossed_bar::CrossedBarTorsion;
-use crate::fabrication::{analyze_assembly_self_gravity, build_fabrication_package};
+use crate::fabrication::{
+    analyze_assembly_self_gravity, analyze_triaxial_inter_chamber_gravity,
+    build_fabrication_package,
+};
 use crate::gas::GeometricAntiSpring;
 use crate::linear::LinearVertical;
 use crate::quantum_atom::{ColdAtomQuantum, RB87_K_EFF};
@@ -158,6 +161,21 @@ pub fn all() -> Vec<Check> {
         what: "Diamond D3: full 3D assembly CTE drift < 0.01 E/mK (Invar-36)",
         off: d3.assembly_grad_drift_e_per_mk,
         limit: 0.01,
+    });
+
+    // 5c. Diamond D8: True 3-chamber inter-axis Newtonian self-gravity & C_3v symmetry cancellation
+    let d8_inter = analyze_triaxial_inter_chamber_gravity(&cb);
+    checks.push(Check {
+        what: "Diamond D8 inter-chamber: C3v cancels >50 E neighbor pull to ~0 quad",
+        off: if d8_inter.static_inter_gradient_norm_e > 50.0
+            && d8_inter.chamber0_quadrupole_bias_e < 0.5
+            && d8_inter.al6061_asym_drift_e_per_k < 0.01
+        {
+            0.0
+        } else {
+            1.0
+        },
+        limit: 0.0,
     });
 
     // 6. Layer 4A Frontier Reference Checks: Cold-Atom ⁸⁷Rb QPN & Cryogenic 4.2 K SGG

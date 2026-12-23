@@ -13,6 +13,7 @@ use crate::optics::OpticsReport;
 use crate::servo::ServoTrimReport;
 use crate::shock::ShockAndCagingReport;
 use crate::thermal::ThermalReport;
+use crate::triaxial::TriaxialReport;
 
 /// Which component(s) of the gravity gradient tensor `Γ` an architecture senses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +173,8 @@ pub struct Scorecard {
     pub optics: Option<OpticsReport>,
     /// First-principles 30g transport shock, caging clamp & vacuum-vessel buckling report (Diamond D6).
     pub shock: Option<ShockAndCagingReport>,
+    /// True 3-axis cube-corner transverse-1g, tensor-conditioning & misalignment report (Diamond D8).
+    pub triaxial: Option<TriaxialReport>,
     /// Total system electrical power budget (laser + servo FPGA/HV + optional active TEC), W (Diamond D6).
     pub system_power_w: Option<f64>,
     /// Noise & drift budget over `dwell_s`, E.

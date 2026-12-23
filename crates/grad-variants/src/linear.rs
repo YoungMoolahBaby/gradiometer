@@ -317,6 +317,7 @@ impl GradiometerVariant for LinearVertical {
             thermal: None,
             optics: None,
             shock: None,
+            triaxial: None,
             system_power_w: None,
             noise,
             warnings,

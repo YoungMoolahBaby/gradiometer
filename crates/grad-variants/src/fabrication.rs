@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use grad_core::flexure::SuspensionTopology;
 use grad_core::gravity::{EOTVOS, Lumps};
-use grad_core::materials::{AL_6061, MU_METAL, Material, PEEK};
+use grad_core::materials::{AL_6061, INVAR_36, MU_METAL, Material, PEEK, TI_6AL_4V};
+use grad_core::triaxial::ChamberTriad;
 
 use crate::crossed_bar::CrossedBarTorsion;
 
@@ -616,6 +617,110 @@ pub fn analyze_assembly_self_gravity(design: &CrossedBarTorsion) -> AssemblySelf
         assembly_grad_drift_e_per_mk,
         source_voxels: assembly.lumps.len(),
         target_voxels: bar.lumps.len(),
+    }
+}
+
+/// Diamond D8: True 3-chamber inter-axis Newtonian self-gravity (Chambers 1 & 2 + their dual
+/// Mu-Metal shields pulling on Chamber 0) and triaxial carrier-frame CTE trade (Al-6061 vs Ti vs Invar).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct InterChamberGravityReport {
+    /// Center-to-center distance between adjacent shielded chambers on the cube-corner mount, mm.
+    pub center_to_center_mm: f64,
+    /// Total mass of ONE shielded chamber module (Invar chamber + dual Mu-Metal/Al shields), kg.
+    pub single_module_mass_kg: f64,
+    /// Static Frobenius gradient magnitude `‖Γ_inter‖` at Chamber 0 caused by Chambers 1 & 2, E.
+    pub static_inter_gradient_norm_e: f64,
+    /// Local quadrupole gradient `|Γ'_xy,0|` seen by Chamber 0's scissors channel from Chambers 1 & 2, E.
+    pub chamber0_quadrupole_bias_e: f64,
+    /// Uniform frame thermal-expansion drift `-3 α Γ_inter` for Al-6061 (`23.6 ppm/K`), E / K.
+    pub al6061_frame_drift_e_per_k: f64,
+    /// Uniform frame thermal-expansion drift for Ti-6Al-4V (`8.6 ppm/K`), E / K.
+    pub ti6al4v_frame_drift_e_per_k: f64,
+    /// Uniform frame thermal-expansion drift for Invar-36 (`1.2 ppm/K`), E / K.
+    pub invar36_frame_drift_e_per_k: f64,
+    /// Asymmetric 1 K frame gradient drift (shifting Chamber 1 vs Chamber 2 by ΔL = α L), E / K (Al-6061).
+    pub al6061_asym_drift_e_per_k: f64,
+}
+
+/// Compute exact 3D CortenForge `Lumps` inter-chamber gravitational cross-talk from Neighbor
+/// Chambers 1 & 2 (flanged Invar chambers + dual Mu-Metal/Al shields) onto Chamber 0's sensing
+/// center in the symmetric cube-corner mount, plus Al-6061 vs Ti-6Al-4V vs Invar-36 frame CTE trade!
+#[must_use]
+pub fn analyze_triaxial_inter_chamber_gravity(
+    design: &CrossedBarTorsion,
+) -> InterChamberGravityReport {
+    let shield = design.effective_magnetic_shield();
+    let lam_wall_mm = shield.thickness_mm + 1.0;
+    let r_sh2_out = shield.r2_mm + lam_wall_mm;
+    // Cube-corner bay radius: adjacent bays are 90° apart => spacing = sqrt(2) * r_bay >= 2*r_sh2_out + 12 mm
+    let center_to_center_mm = 2.0 * r_sh2_out + 16.0;
+    let r_bay_mm = center_to_center_mm / 2f64.sqrt();
+
+    let rho_lam = 0.5 * (MU_METAL.density + AL_6061.density);
+    let ch_lumps = Lumps::new(&build_vacuum_chamber_solid(design), design.housing_material.density, 8.0);
+    let sh1_lumps = Lumps::new(&build_mumetal_shield_solid(shield.r1_mm, lam_wall_mm), rho_lam, 8.0);
+    let sh2_lumps = Lumps::new(&build_mumetal_shield_solid(shield.r2_mm, lam_wall_mm), rho_lam, 8.0);
+
+    let mut module_lumps = Vec::with_capacity(ch_lumps.lumps.len() + sh1_lumps.lumps.len() + sh2_lumps.lumps.len());
+    module_lumps.extend(ch_lumps.lumps);
+    module_lumps.extend(sh1_lumps.lumps);
+    module_lumps.extend(sh2_lumps.lumps);
+    let module = Lumps {
+        cell: 8.0,
+        lumps: module_lumps,
+    };
+    let single_module_mass_kg = module.mass();
+
+    let triads = ChamberTriad::cube_corner_triads();
+    let p0 = Point3::from(triads[0].z_hat * r_bay_mm);
+
+    // Orient & place Neighbor Modules 1 and 2 at their exact cube-corner bay coordinates
+    let place_module = |k: usize, scale: f64| -> Lumps {
+        let t = &triads[k];
+        let rot = nalgebra::Matrix3::from_columns(&[t.x_hat, t.y_hat, t.z_hat]);
+        let center = t.z_hat * (r_bay_mm * scale);
+        Lumps {
+            cell: module.cell,
+            lumps: module
+                .lumps
+                .iter()
+                .map(|(at, m)| (Point3::from(rot * at.coords + center), *m))
+                .collect(),
+        }
+    };
+
+    let mod1 = place_module(1, 1.0);
+    let mod2 = place_module(2, 1.0);
+    let g_inter = mod1.pull(&p0).eotvos() + mod2.pull(&p0).eotvos();
+    let static_inter_gradient_norm_e = g_inter.norm();
+    let (q_xy, q_h) = triads[0].measure_quadrupole(&g_inter);
+    let chamber0_quadrupole_bias_e = q_xy.hypot(q_h);
+
+    // Exact uniform thermal scaling (`-3 α Γ_inter`) for Al-6061, Ti-6Al-4V, and Invar-36 frames
+    let al6061_frame_drift_e_per_k = 3.0 * AL_6061.cte * chamber0_quadrupole_bias_e;
+    let ti6al4v_frame_drift_e_per_k = 3.0 * TI_6AL_4V.cte * chamber0_quadrupole_bias_e;
+    let invar36_frame_drift_e_per_k = 3.0 * INVAR_36.cte * chamber0_quadrupole_bias_e;
+
+    // Asymmetric 1 K frame gradient: expand ONLY Bay 1 by (1 + α_Al * ΔT) while Bay 2 stays fixed
+    let dt_probe = 100.0; // 100 K central probe for crisp numerical derivative
+    let mod1_p = place_module(1, 1.0 + AL_6061.cte * dt_probe);
+    let mod1_m = place_module(1, 1.0 - AL_6061.cte * dt_probe);
+    let gp = mod1_p.pull(&p0).eotvos() + mod2.pull(&p0).eotvos();
+    let gm = mod1_m.pull(&p0).eotvos() + mod2.pull(&p0).eotvos();
+    let (qp_xy, qp_h) = triads[0].measure_quadrupole(&gp);
+    let (qm_xy, qm_h) = triads[0].measure_quadrupole(&gm);
+    let al6061_asym_drift_e_per_k =
+        ((qp_xy - qm_xy).hypot(qp_h - qm_h)) / (2.0 * dt_probe);
+
+    InterChamberGravityReport {
+        center_to_center_mm,
+        single_module_mass_kg,
+        static_inter_gradient_norm_e,
+        chamber0_quadrupole_bias_e,
+        al6061_frame_drift_e_per_k,
+        ti6al4v_frame_drift_e_per_k,
+        invar36_frame_drift_e_per_k,
+        al6061_asym_drift_e_per_k,
     }
 }
 

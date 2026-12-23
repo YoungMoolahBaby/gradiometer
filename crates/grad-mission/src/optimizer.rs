@@ -62,13 +62,13 @@ pub fn optimize_crossed_bar(
     dwell_s: f64,
     constraints: &DesignConstraints,
 ) -> OptimizationResult {
-    // Start from a compact strictly-feasible taut-band seed inside the 12 kg portable envelope.
+    // Start from a strictly-feasible wide-ribbon cube-corner seed inside 18 kg SWaP + triaxial 1g.
     let mut best = start.clone();
-    best.bar_length_m = best.bar_length_m.min(0.11);
-    best.end_mass_kg = best.end_mass_kg.min(0.030);
-    best.ribbon_height_mm = 22.0;
-    best.ribbon_width_mm = 3.0;
-    best.ribbon_thickness_mm = 0.080;
+    best.bar_length_m = best.bar_length_m.min(0.080);
+    best.end_mass_kg = best.end_mass_kg.min(0.050);
+    best.ribbon_height_mm = 24.0;
+    best.ribbon_width_mm = 10.5;
+    best.ribbon_thickness_mm = 0.050;
     best.topology = SuspensionTopology::TautBand {
         preload_n: 3.0,
         hub_half_height_mm: 12.0,
@@ -93,7 +93,7 @@ pub fn optimize_crossed_bar(
             || d.ribbon_thickness_mm < constraints.min_ribbon_thickness_mm
             || d.ribbon_thickness_mm > 0.50
             || d.ribbon_width_mm < 1.0
-            || d.ribbon_width_mm > 12.0
+            || d.ribbon_width_mm > 16.0
             || d.ribbon_height_mm < 10.0
             || d.ribbon_height_mm > constraints.max_ribbon_height_mm
             || !preload_ok
@@ -126,6 +126,13 @@ pub fn optimize_crossed_bar(
                 + (constraints.min_caged_shock_sf - sh.caged_safety_factor).max(0.0) * 1e5
                 + (10.0 - sh.vacuum_buckling_sf).max(0.0) * 1e3;
         }
+        if let Some(tr) = sc.triaxial
+            && (!tr.triaxial_1g_safe || tr.edgewise_safety_factor < constraints.min_safety_factor)
+        {
+            return 4e5
+                + (constraints.min_safety_factor - tr.edgewise_safety_factor).max(0.0) * 1e5
+                + (tr.edgewise_sag_mm - 0.15).max(0.0) * 1e6;
+        }
         if let Some(sv) = sc.servo
             && !sv.hardware_feasible
         {
@@ -142,7 +149,7 @@ pub fn optimize_crossed_bar(
     let mut best_val = objective(&best);
     let mut evals = 1usize;
 
-    let mut steps = [0.03, 0.025, 5.0, 0.8, 0.020, 1.0];
+    let mut steps = [0.03, 0.025, 5.0, 1.5, 0.015, 1.0];
     for _round in 0..5 {
         for _pass in 0..3 {
             let mut improved = false;

@@ -33,7 +33,8 @@ use grad_mission::planner::{SurveySpec, plan_corridor_survey};
 use grad_mission::scene::SecurityScene;
 use grad_variants::crossed_bar::CrossedBarTorsion;
 use grad_variants::fabrication::{
-    analyze_assembly_self_gravity, build_fabrication_package, export_fabrication_package,
+    analyze_assembly_self_gravity, analyze_triaxial_inter_chamber_gravity,
+    build_fabrication_package, export_fabrication_package,
 };
 use grad_variants::standard_portfolio;
 use nalgebra::Point3;
@@ -400,6 +401,38 @@ fn main() {
             sh.vacuum_hoop_sf,
             o.system_power_w.unwrap_or(0.0),
             sh.shock_safe
+        );
+    }
+    if let Some(tr) = o.triaxial {
+        let inter = analyze_triaxial_inter_chamber_gravity(&opt.optimized_design);
+        println!("\n=== Diamond D8: True 3-Axis Cube-Corner Mount, Transverse-1g & Inter-Chamber Gravity ===");
+        println!(
+            "  Cube-corner tilt = {:.2}° (g_⊥ = {:.3} g) | flat-wise sag = {:.2} mm (CRASHES!) -> edge-wise sag = {:.3} mm (SF={:.2}, safe={})",
+            tr.mount_tilt_deg,
+            tr.transverse_g_fraction,
+            tr.flatwise_sag_mm,
+            tr.edgewise_sag_mm,
+            tr.edgewise_safety_factor,
+            tr.triaxial_1g_safe
+        );
+        println!(
+            "  6->5 tensor op: κ(H) = {:.3} | Γ_zz noise gain = {:.3} | ±0.05° Earth leak: {:.2} E uncal -> {:.4} E cal | trans-1g drift = {:.5} E",
+            tr.tensor_condition_number,
+            tr.gzz_noise_gain,
+            tr.uncalibrated_misalign_leak_e,
+            tr.calibrated_misalign_leak_e,
+            tr.transverse_1g_drift_e
+        );
+        println!(
+            "  3-chamber inter-axis pull ({:.1} mm c-c, {:.2} kg/mod): ‖Γ‖={:.1} E (quad {:.1} E) | frame CTE drift: Al={:.4} / Ti={:.4} / Invar={:.5} E/K (Al asym {:.4} E/K)",
+            inter.center_to_center_mm,
+            inter.single_module_mass_kg,
+            inter.static_inter_gradient_norm_e,
+            inter.chamber0_quadrupole_bias_e,
+            inter.al6061_frame_drift_e_per_k,
+            inter.ti6al4v_frame_drift_e_per_k,
+            inter.invar36_frame_drift_e_per_k,
+            inter.al6061_asym_drift_e_per_k
         );
     }
 

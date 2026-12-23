@@ -41,6 +41,10 @@ use crate::thermal::{
     thermal_cascade_transfer_mags,
 };
 use crate::tolerance::Rng;
+use crate::triaxial::{
+    ChamberTriad, analyze_tensor_operator, analyze_triaxial_crossed_bar, build_observation_matrix,
+    measure_triaxial_tensor, reconstruct_full_tensor,
+};
 use crate::twin::{
     DigitalTwinConfig, StochasticTwinConfig, fft_radix2, overlapping_allan_deviation,
     quantize_dac, run_closed_loop_twin, run_stochastic_closed_loop_twin, synthesize_colored_noise,
@@ -1318,10 +1322,99 @@ fn stochastic_twin_and_closure() -> Vec<Check> {
     ]
 }
 
+fn triaxial_cube_corner_and_tensor() -> Vec<Check> {
+    let triads = ChamberTriad::cube_corner_triads();
+    let g_hat = Vector3::new(0.0, 0.0, -1.0);
+
+    // 1. Exact mutual orthogonality of all 3 cube-corner torsion axes + zero flat-wise gravity (g·y = 0)
+    let mut ortho_err = 0.0_f64;
+    for i in 0..3 {
+        ortho_err = ortho_err.max((triads[i].z_hat.norm() - 1.0).abs());
+        ortho_err = ortho_err.max(triads[i].x_hat.dot(&triads[i].z_hat).abs());
+        ortho_err = ortho_err.max(g_hat.dot(&triads[i].y_hat).abs());
+        for j in (i + 1)..3 {
+            ortho_err = ortho_err.max(triads[i].z_hat.dot(&triads[j].z_hat).abs());
+        }
+    }
+
+    // 2. Exact 6->5 full-tensor reconstruction & Laplace-consistency closure residual:
+    //    Any physical traceless tensor reconstructs to 1e-13 with zero closure residual, while a
+    //    single-channel 10 E fault immediately trips |closure| > 3 E!
+    let h = build_observation_matrix(&triads);
+    let (_, c_null, cond) = analyze_tensor_operator(&h);
+    let gamma_true = Matrix3::new(42.5, -18.3, 11.7, -18.3, -29.1, 7.4, 11.7, 7.4, -13.4);
+    let m_clean = measure_triaxial_tensor(&triads, &gamma_true);
+    let (gamma_hat, closure_clean) = reconstruct_full_tensor(&h, &m_clean);
+    let rec_err = (gamma_hat - gamma_true).norm() / gamma_true.norm();
+
+    // Inject a 10 E single-channel fault on channel 0 (primary scissors Γ'_xy,0) -> trips closure!
+    // (In the cube-corner meridian frame, Γ'_xy,0 + Γ'_xy,1 + Γ'_xy,2 ≡ 0 identically!)
+    let mut m_spoof = m_clean;
+    m_spoof[0] += 10.0;
+    let (_, closure_spoof) = reconstruct_full_tensor(&h, &m_spoof);
+    let closure_alarm_ok: f64 = if closure_clean.abs() < 1e-12
+        && closure_spoof.abs() > 3.0
+        && (c_null.norm() - 1.0).abs() < 1e-12
+        && cond < 2.0
+    {
+        0.0
+    } else {
+        1.0
+    };
+
+    // 3. Transverse-1g flat-wise crash vs gravity-aligned edge-wise survival + ±0.05° cal rejection
+    let tri = analyze_triaxial_crossed_bar(
+        &FUSED_SILICA,
+        0.135,
+        2.6e-4,
+        3.0,
+        22.0,
+        9.5,
+        0.055,
+        1.0e-5,
+        2.0e-3,
+        0.05,
+    );
+    let trans_ok: f64 = if tri.flatwise_sag_mm > 2.0
+        && tri.edgewise_sag_mm < 0.15
+        && tri.edgewise_safety_factor >= 3.0
+        && tri.triaxial_1g_safe
+        && tri.uncalibrated_misalign_leak_e > 1.0
+        && tri.calibrated_misalign_leak_e < 0.005
+    {
+        0.0
+    } else {
+        1.0
+    };
+
+    vec![
+        Check {
+            what: "Diamond D8 triaxial: cube-corner axes orthogonal & g·y_hat == 0",
+            off: ortho_err,
+            limit: 1e-13,
+        },
+        Check {
+            what: "Diamond D8 tensor: 6->5 Moore-Penrose exact recovery of 3D Γ",
+            off: rec_err,
+            limit: 1e-12,
+        },
+        Check {
+            what: "Diamond D8 closure: Laplace nullspace 0 clean & >3 E on 10 E fault",
+            off: closure_alarm_ok,
+            limit: 0.0,
+        },
+        Check {
+            what: "Diamond D8 1g/cal: flat crash >2mm, edge SF>=3 & cal >1000x reject",
+            off: trans_ok,
+            limit: 0.0,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 17] = [
+    let groups: [fn() -> Vec<Check>; 18] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -1339,6 +1432,7 @@ pub fn all() -> Vec<Check> {
         optics_and_thermal_enclosure,
         shock_caging_and_root_fem,
         stochastic_twin_and_closure,
+        triaxial_cube_corner_and_tensor,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));
