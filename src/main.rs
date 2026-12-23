@@ -16,6 +16,7 @@ use grad_core::fem::{
     mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem,
     validate_root_stress_with_tet10_fem,
 };
+use grad_core::gimbal::{GimbalImuSpec, verify_imu_feedforward_rls};
 use grad_core::gravity::point_mass;
 use grad_core::magnetics::{MagneticShieldSpec, analyze_crossed_bar_magnetics};
 use grad_core::materials::FUSED_SILICA;
@@ -33,7 +34,9 @@ use grad_mission::multihyp::{
     classify_2d_survey, invert_finite_tunnel_blind, make_2d_grid_positions,
 };
 use grad_mission::optimizer::{DesignConstraints, optimize_crossed_bar};
-use grad_mission::planner::{SurveySpec, compare_multi_env_corridor, plan_corridor_survey};
+use grad_mission::planner::{
+    SurveySpec, compare_multi_env_corridor, plan_corridor_survey, plan_mobile_driveby_survey,
+};
 use grad_mission::scene::SecurityScene;
 use grad_mission::survey_qa::{
     RawTriaxialStation, analyze_tripod_tilt_spec, reconstruct_and_gate_stations,
@@ -1054,6 +1057,59 @@ fn main() {
             fmt_env(&row.urban),
             fmt_env(&row.mobile),
         );
+    }
+
+    // 8b. Diamond D12: Mobile Stabilized Gyro-Gimbal + IMU Feedforward Trade (1.0 m/s Continuous Drive-By)
+    let ff_sim = verify_imu_feedforward_rls(
+        &GimbalImuSpec::NAV_GRADE_FTG,
+        0.1,
+        1000.0,
+        10.48,
+        0.015,
+        0xD120_2026_0000_0001,
+    );
+    println!(
+        "\n=== Diamond D12: Mobile Gimbal + IMU Feedforward (1.0 m/s Drive-By Screening, 1.7 min, >=5σ, <=1.25 m cue) ==="
+    );
+    println!(
+        "  Time-domain QA-3000 RLS feedforward: raw RMS = {:.1} E -> comp = {:.3} E ({:.1} dB) | recovered = {:.4} E (true 10.48, c err = {:.3}%)",
+        ff_sim.raw_rms_e,
+        ff_sim.compensated_rms_e,
+        ff_sim.cancellation_db,
+        ff_sim.recovered_gradient_e,
+        ff_sim.coupling_est_rel_err * 100.0
+    );
+    println!(
+        "  {:<18} {:<15} {:>7} {:>6} {:>5} {:>5} {:>7} {:>7} {:>7} {:>4}",
+        "class", "gimbal_tier", "mass kg", "pwr W", "dwell", "smear", "eff E", "wc SNR", "dz 1σ", "ok"
+    );
+    let mobile_envs = [
+        &Environment::MOBILE_VEHICLE,
+        &Environment::MOBILE_TACTICAL_GIMBAL,
+        &Environment::MOBILE_NAV_GIMBAL,
+    ];
+    for c in [&contenders[0], &contenders[1], &contenders[3], &contenders[4]] {
+        for env in mobile_envs {
+            let mp = plan_mobile_driveby_survey(
+                *c,
+                env,
+                1.0,
+                &SurveySpec::MOBILE_DRIVEBY_SCREENING_100M,
+            );
+            println!(
+                "  {:<18} {:<15} {:>7.1} {:>6.0} {:>4.1}s {:>5.2} {:>7.3} {:>7.1} {:>6.3}m {:>4}",
+                mp.variant_id,
+                mp.gimbal_tier,
+                mp.total_payload_mass_kg,
+                mp.total_power_w,
+                mp.dwell_s,
+                mp.smear_factor,
+                mp.effective_noise_e,
+                mp.worst_case_snr,
+                mp.depth_sigma_crlb_m,
+                if mp.mission_feasible { "YES" } else { "NO" }
+            );
+        }
     }
 
     if let Some(dir) = fab_dir {

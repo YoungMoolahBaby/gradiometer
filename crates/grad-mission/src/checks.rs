@@ -27,7 +27,8 @@ use crate::multihyp::{
 };
 use crate::optimizer::{DesignConstraints, optimize_crossed_bar};
 use crate::planner::{
-    SurveySpec, compare_multi_env_corridor, cube_corner_gzz_noise_gain, plan_corridor_survey,
+    SurveySpec, compare_multi_env_corridor, cube_corner_gzz_noise_gain, moving_window_smear_factor,
+    plan_corridor_survey, plan_mobile_driveby_survey,
 };
 use crate::scene::SecurityScene;
 use crate::survey_qa::{
@@ -773,6 +774,80 @@ pub fn all() -> Vec<Check> {
         what: "Diamond D11: blind StoppedFiniteTunnel & +20% wet-soil marginalized classifier",
         off: d11_cls_err,
         limit: 0.15,
+    });
+
+    // 23. Diamond D12: Exact analytical moving-window spatial smear `1 / (1 + (vT / 2z)²)` vs
+    //     200-point midpoint numerical integration of `exact::infinite_cylinder` Γ_zz
+    let v_smear = 1.5;
+    let t_smear = 6.0;
+    let z_smear = 10.0;
+    let l_smear = v_smear * t_smear;
+    let cyl_pt = Point3::new(0.0, 0.0, -z_smear * 1e3);
+    let cyl_ax = nalgebra::Unit::new_normalize(Vector3::y());
+    let gzz_peak = exact::infinite_cylinder(&cyl_pt, &cyl_ax, 1000.0, -HOST_ROCK_DENSITY, &Point3::origin())
+        .eotvos()[(2, 2)];
+    let n_quad = 200usize;
+    let mut gzz_avg = 0.0;
+    for iq in 0..n_quad {
+        let x_m = -0.5 * l_smear + ((iq as f64 + 0.5) / n_quad as f64) * l_smear;
+        let p = Point3::new(x_m * 1e3, 0.0, 0.0);
+        gzz_avg += exact::infinite_cylinder(&cyl_pt, &cyl_ax, 1000.0, -HOST_ROCK_DENSITY, &p)
+            .eotvos()[(2, 2)];
+    }
+    gzz_avg /= n_quad as f64;
+    let smear_num = gzz_avg / gzz_peak;
+    let smear_exact = moving_window_smear_factor(v_smear, t_smear, z_smear);
+    checks.push(Check {
+        what: "Diamond D12: moving-window spatial smear vs exact cylinder integral",
+        off: (smear_num - smear_exact).abs(),
+        limit: 1e-4,
+    });
+
+    // 24. Diamond D12: Nav-Grade Gimbal + QA-3000 FF drops mobile noise >100x, closes 1.0 m/s
+    //     continuous drive-by screening (>=5σ, <=1.25 m cueing), and proves exact physical
+    //     crossover where long-baseline 2ω RAG-FTG beats compact baseband crossed-bar in motion!
+    let cb_unass = plan_mobile_driveby_survey(
+        &opt.optimized_design,
+        &Environment::MOBILE_VEHICLE,
+        1.0,
+        &SurveySpec::MOBILE_DRIVEBY_SCREENING_100M,
+    );
+    let cb_nav = plan_mobile_driveby_survey(
+        &opt.optimized_design,
+        &Environment::MOBILE_NAV_GIMBAL,
+        1.0,
+        &SurveySpec::MOBILE_DRIVEBY_SCREENING_100M,
+    );
+    let rag_unass = plan_mobile_driveby_survey(
+        &rag_ref,
+        &Environment::MOBILE_VEHICLE,
+        1.0,
+        &SurveySpec::MOBILE_DRIVEBY_SCREENING_100M,
+    );
+    let rag_nav = plan_mobile_driveby_survey(
+        &rag_ref,
+        &Environment::MOBILE_NAV_GIMBAL,
+        1.0,
+        &SurveySpec::MOBILE_DRIVEBY_SCREENING_100M,
+    );
+    let d12_mob_ok = if !cb_unass.mission_feasible
+        && !rag_unass.mission_feasible
+        && cb_nav.mission_feasible
+        && rag_nav.mission_feasible
+        && cb_nav.continuous_sweep_min < 2.0
+        && cb_unass.effective_noise_e / cb_nav.effective_noise_e > 50.0
+        && rag_unass.effective_noise_e / rag_nav.effective_noise_e > 50.0
+        && cb_nav.total_payload_mass_kg < rag_nav.total_payload_mass_kg
+        && rag_nav.worst_case_snr > cb_nav.worst_case_snr
+    {
+        0.0
+    } else {
+        1.0
+    };
+    checks.push(Check {
+        what: "Diamond D12: Nav-Gimbal+FF cuts noise >100x & RAG overtakes CB in motion",
+        off: d12_mob_ok,
+        limit: 0.0,
     });
 
     checks

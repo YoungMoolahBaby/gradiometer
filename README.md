@@ -5,9 +5,9 @@ targeting security void, tunnel, hidden-room, and shielded-mass detection, model
 [CortenForge](https://github.com/via-balaena/CortenForge) 0.10.0.
 
 ```
-cargo test --workspace                            # 129/129 verified physics, FEM, stochastic MuJoCo/RAG, servo, TED/UHV/NEG, EM, 3D self-grav, USGS/tilt seismic, optics/thermal, shock, 3-axis triaxial, CAD, 2D 6-way/terrain & field-QA checks
+cargo test --workspace                            # 133/133 verified physics, FEM, stochastic MuJoCo/RAG, servo, TED/UHV/NEG, EM, 3D self-grav, USGS/tilt seismic, optics/thermal, shock, 3-axis triaxial, CAD, 2D 6-way/terrain, QA & mobile gimbal checks
 cargo clippy --workspace --all-targets -- -D warnings  # zero-warning CI gate
-cargo run                                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–5B + D1–D11
+cargo run                                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–5B + D1–D12
 cargo run -- --json report.json                   # export machine-readable scorecard + optimization JSON
 cargo run -- --fab out_fab/                       # export watertight STL + 3MF BOM parts, cutaway assembly & bom.json
 ```
@@ -28,17 +28,17 @@ cargo run -- --fab out_fab/                       # export watertight STL + 3MF 
   6. `superconducting` — Cryogenic 4.2 K Niobium + DC-SQUID Superconducting SGG (Paik/Moody class)
 - **`crates/grad-mission`**: 3D security scenes, exact `HᵀH` GLS Fisher/CRLB & 6-ch matched-filter detection, clutter-robust VarPro 3D full-tensor inversion (blind azimuth/dipping & finite-length stopped tunnels on 2D grids), 6-way BIC/GLRT Bayesian target classifier, 3D CortenForge terrain gravity subtraction & per-material terrain-marginalized VarPro, Laplace-closure station-fault gating & Earth `3086 E` tripod-tilt QA, Gate 4 optimizer, and multi-environment 100 m corridor survey planner.
 
-## Key Results (`cargo run`, 2026-12-22, 129/129 physics checks passing, D1–D11 + L5A–L5B)
+## Key Results (`cargo run`, 2026-12-22, 133/133 physics checks passing, D1–D12 + L5A–L5B)
 
-### 100 m Border-Corridor Sweep (Exact `HᵀH` GLS & 6-ch SNR, 10 m deep 2 m tunnel, >=5σ worst-case, <=0.25 m depth 1σ)
+### 100 m Border-Corridor Sweep (Exact `HᵀH` GLS & 6-ch SNR, 10 m deep 2 m tunnel, >=5σ)
 
-| Class | All-Up Mass | Power | Gain | Quiet Floor / SNR / Time | Urban (D9 Tilt) Floor / SNR / Time | Mobile (Unassisted) |
-|---|---:|---:|---:|---|---|---|
-| `crossed_bar_opt` *(room-temp, 3-axis 1g)* | **17.5 kg** *(8-part BOM+elec)* | **8.5 W** | 1.155 | **0.017 E / 677.8σ / 7.0 min (YES)** | **0.28 E / 40.7σ / 8.8 min (YES)** | 162.0 E / 0.1σ (NO) |
-| `rag_ftg` *(room-temp, 3-disk 2ω)* | **60.9 kg** *(6-part BOM+elec)* | **95.7 W** | 1.155 | 0.235 E / 48.7σ / 7.0 min (YES) | 0.44 E / 26.1σ / 15.8 min (YES) | 17.9 E / 0.7σ (NO) |
-| `quantum_rb87` *(Nature 2022 class)* | 51.2 kg | 450 W | 1.000 | 1.257 E / 8.0σ / 215.2 min (NO) | 10.08 E / 1.0σ / 215.2 min (NO) | 4.53 E / 2.2σ (NO) |
-| `quantum_lmt4` *(next-gen 4ħk)* | 86.7 kg | 450 W | 1.000 | 0.287 E / 30.3σ / 7.0 min (YES) | 3.00 E / 3.3σ / 215.2 min (NO) | 1.73 E / 5.8σ (NO) |
-| `sgg_4k_squid` *(4.2 K cryo)* | 68.0 kg | 1200 W | 1.000 | **0.009 E / 1343.0σ / 7.0 min (YES)** | **0.08 E / 160.2σ / 7.0 min (YES)** | 1.44 E / 8.9σ (NO) |
+| Class | Head SWaP | Gain | Quiet Tripod (`<=0.25 m`) | Urban Tripod (D9 Tilt) | Mobile `1.0 m/s` Drive-By (Nav-Gimbal+FF, `1.7 min`) |
+|---|---|---:|---|---|---|
+| `crossed_bar_opt` *(room-temp, 3-axis 1g)* | **17.5 kg / 8.5 W** | 1.155 | **0.017 E / 677.8σ / 7.0 m (YES)** | **0.28 E / 40.7σ / 8.8 m (YES)** | `59.6 kg / 118 W`: **1.685 E / 5.7σ / 1.09 m (YES)** |
+| `rag_ftg` *(room-temp, 3-disk 2ω)* | 60.9 kg / 95.7 W | 1.155 | 0.235 E / 48.7σ / 7.0 m (YES) | 0.44 E / 26.1σ / 15.8 m (YES) | `101.4 kg / 206 W`: **0.859 E / 11.1σ / 0.56 m (YES)** |
+| `quantum_rb87` *(Nature 2022 class)* | 51.2 kg / 450 W | 1.000 | 1.257 E / 8.0σ / 215.2 m (NO) | 10.08 E / 1.0σ (NO) | — |
+| `quantum_lmt4` *(next-gen 4ħk)* | 86.7 kg / 450 W | 1.000 | 0.287 E / 30.3σ / 7.0 m (YES) | 3.00 E / 3.3σ (NO) | `128.7 kg / 560 W`: 0.492 E / 19.5σ / 0.37 m (YES) |
+| `sgg_4k_squid` *(4.2 K cryo)* | 68.0 kg / 1200 W | 1.000 | **0.009 E / 1343.0σ / 7.0 m (YES)** | **0.08 E / 160.2σ / 7.0 m (YES)** | `110.0 kg / 1310 W`: **0.013 E / 841.2σ / 0.01 m (YES)** |
 
 | Variant | Quiet (60 s) | Urban (60 s) | Portal (30 s) | Mobile (10 s) | 1g Sag | Primary Bottleneck |
 |---|---:|---:|---:|---:|---:|---|

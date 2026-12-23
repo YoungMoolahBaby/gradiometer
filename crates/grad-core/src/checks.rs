@@ -22,6 +22,7 @@ use crate::flexure::{
     RibbonSpec, SuspensionTopology, analyze_ribbon_6dof, tensioned_beam_stiffness_2x2,
     vlasov_warping_factor,
 };
+use crate::gimbal::{GimbalImuSpec, verify_imu_feedforward_rls};
 use crate::gravity::{EOTVOS, G0, K_B, Lumps, MM, Pull, point_mass};
 use crate::magnetics::{
     MagneticShieldSpec, analyze_crossed_bar_magnetics, vehicle_magnetic_dipole,
@@ -1477,10 +1478,48 @@ fn uhv_surface_loss_and_tilt_coupling() -> Vec<Check> {
     ]
 }
 
+fn mobile_gimbal_and_feedforward() -> Vec<Check> {
+    let nav = GimbalImuSpec::NAV_GRADE_FTG;
+    // 1. Exact 2nd-order isolator & gimbal disturbance sensitivity asymptotes + centrifugal rejection
+    let iso_dc_err = (nav.lin_isolator_gain(1e-4) - 1.0).abs();
+    let iso_15 = nav.lin_isolator_gain(1.5); // 0.5 Hz iso at 1.5 Hz bounce peak -> ~0.35 (-9 dB)
+    let s_gb_01 = nav.gimbal_disturbance_sensitivity(0.1);
+    let s_gb_expected = (0.1 / nav.gimbal_bw_hz).powi(2);
+    let s_gb_err = (s_gb_01 / s_gb_expected - 1.0).abs();
+    let cent_nav = Environment::MOBILE_NAV_GIMBAL.centrifugal_residual_e();
+    let cent_raw = Environment::MOBILE_VEHICLE.centrifugal_residual_e();
+    let tf_ok = if iso_15 < 0.40 && cent_nav < 0.01 && cent_raw / cent_nav > 100.0 {
+        iso_dc_err.max(s_gb_err)
+    } else {
+        99.0
+    };
+
+    // 2. Stochastic time-domain RLS IMU linear acceleration feedforward verification
+    let ff_sim = verify_imu_feedforward_rls(&nav, 0.1, 1000.0, 10.48, 0.015, 0xD120_2026_0000_0001);
+    let ff_err = if ff_sim.cancellation_db > 40.0 && ff_sim.coupling_est_rel_err < 0.005 {
+        (ff_sim.recovered_gradient_e - 10.48).abs()
+    } else {
+        99.0
+    };
+
+    vec![
+        Check {
+            what: "Diamond D12: gimbal sensitivity, isolator & nav-FOG centrifugal",
+            off: tf_ok,
+            limit: 2e-2,
+        },
+        Check {
+            what: "Diamond D12: time-domain IMU feedforward >40 dB & recovers 10.48 E",
+            off: ff_err,
+            limit: 0.05,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 19] = [
+    let groups: [fn() -> Vec<Check>; 20] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -1500,6 +1539,7 @@ pub fn all() -> Vec<Check> {
         stochastic_twin_and_closure,
         triaxial_cube_corner_and_tensor,
         uhv_surface_loss_and_tilt_coupling,
+        mobile_gimbal_and_feedforward,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));
