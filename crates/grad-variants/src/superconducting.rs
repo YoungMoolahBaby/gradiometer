@@ -150,10 +150,11 @@ impl GradiometerVariant for SuperconductingSgg {
             None,
         );
 
-        // Linear vibration includes both USGS seismic PSD AND internal cryocooler vibration
+        // Linear vibration includes USGS+tilt effective horizontal seismic PSD AND internal cryocooler vib
         let linear_vib_e = boxcar_rms(
             |f| {
-                env.linear_vib_asd_at(f).hypot(self.cryocooler_vib_asd)
+                env.effective_horiz_vib_asd_at(f)
+                    .hypot(self.cryocooler_vib_asd)
                     / (self.linear_cmrr * self.baseline_m * EOTVOS)
             },
             dwell_s,

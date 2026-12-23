@@ -9,8 +9,9 @@ use grad_core::variant::GradiometerVariant;
 
 use crate::crossed_bar::CrossedBarTorsion;
 use crate::fabrication::{
-    analyze_assembly_self_gravity, analyze_triaxial_inter_chamber_gravity,
-    build_fabrication_package, build_rag_fabrication_package,
+    analyze_assembly_self_gravity, analyze_rag_assembly_self_gravity,
+    analyze_triaxial_inter_chamber_gravity, build_fabrication_package,
+    build_rag_fabrication_package,
 };
 use crate::gas::GeometricAntiSpring;
 use crate::linear::LinearVertical;
@@ -133,19 +134,34 @@ pub fn all() -> Vec<Check> {
         limit: 0.25,
     });
     let rag_sc = rag.evaluate(&Environment::PORTABLE_QUIET, 60.0, 400);
-    let rag_ph = rag.rag_physics_report(&Environment::PORTABLE_QUIET, 60.0, 1.0 / rag_sc.linear_cmrr_p95);
+    let rag_ph = rag.rag_physics_report(&Environment::PORTABLE_QUIET, 60.0, 1e-3);
     let rag_phys_ok = if rag_ph.q_total_silicon < rag.flexure_material.q_factor()
         && rag_ph.suv_mag_spoof_unshielded_e > 1000.0 * rag_ph.suv_mag_spoof_e
         && rag_ph.suv_mag_spoof_e < 0.05
         && (rag_ph.rebalance_force_1w_n - 0.40).abs() < 0.02
+        && rag_ph.derived_lin_cmrr >= 1.0e5
+        && rag_ph.derived_lin_cmrr <= 5.0e6
     {
         0.0
     } else {
         1.0
     };
     checks.push(Check {
-        what: "Diamond D10 RAG physics: Si TED Q, Mu-Metal SUV spoof & 0.4N coil",
+        what: "Diamond D10 RAG physics: Si TED Q, SUV spoof, 0.4N coil & 1w cal",
         off: rag_phys_ok,
+        limit: 0.0,
+    });
+    let rag_sg = analyze_rag_assembly_self_gravity(&rag);
+    checks.push(Check {
+        what: "Diamond D10b RAG 3D self-grav: symmetric 2w ~0 & Invar <1e-3 E/mK",
+        off: if rag_sg.symmetric_2w_bias_e < 0.1
+            && rag_sg.ovality_2w_e_per_mm > 0.05
+            && rag_sg.housing_grad_drift_e_per_mk < 1.0e-3
+        {
+            0.0
+        } else {
+            1.0
+        },
         limit: 0.0,
     });
     let (rag_fab, _) = build_rag_fabrication_package(&rag);

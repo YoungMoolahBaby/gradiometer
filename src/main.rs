@@ -34,8 +34,9 @@ use grad_mission::planner::{SurveySpec, plan_corridor_survey};
 use grad_mission::scene::SecurityScene;
 use grad_variants::crossed_bar::CrossedBarTorsion;
 use grad_variants::fabrication::{
-    analyze_assembly_self_gravity, analyze_triaxial_inter_chamber_gravity,
-    build_fabrication_package, build_rag_fabrication_package, export_fabrication_package,
+    analyze_assembly_self_gravity, analyze_rag_assembly_self_gravity,
+    analyze_triaxial_inter_chamber_gravity, build_fabrication_package,
+    build_rag_fabrication_package, export_fabrication_package,
 };
 use grad_variants::rag::RotatingAccelerometer;
 use grad_variants::standard_portfolio;
@@ -743,11 +744,8 @@ fn main() {
     let rag_sc_q = rag_ref.evaluate(&Environment::PORTABLE_QUIET, 60.0, 1_000);
     let rag_sc_u = rag_ref.evaluate(&Environment::PORTABLE_URBAN, 60.0, 1_000);
     let rag_sc_m = rag_ref.evaluate(&Environment::MOBILE_VEHICLE, 10.0, 1_000);
-    let rag_ph = rag_ref.rag_physics_report(
-        &Environment::PORTABLE_URBAN,
-        60.0,
-        1.0 / rag_sc_u.linear_cmrr_p95,
-    );
+    let rag_ph = rag_ref.rag_physics_report(&Environment::PORTABLE_URBAN, 60.0, 1.0e-3);
+    let rag_sg = analyze_rag_assembly_self_gravity(&rag_ref);
     let rag_st = rag_ref.simulate_disk_stochastic_demod(
         &Environment::PORTABLE_QUIET,
         10.48,
@@ -755,7 +753,7 @@ fn main() {
         0xD10_2026_0000_0002,
     );
     let (rag_fab, _) = build_rag_fabrication_package(&rag_ref);
-    println!("\n=== Diamond D10: Hardened 3-Disk Umbrella RAG-FTG Physics, Heterodyne & True SWaP ===");
+    println!("\n=== Diamond D10+D10b: Hardened 3-Disk Umbrella RAG-FTG Physics, 3D Self-Grav & SWaP ===");
     println!(
         "  54.74° 1ω rebalance = {:.3} N/mass ({:.2} W coil heat) | k2 2ω rect bias = {:.0} E -> oven drift = {:.4} E",
         rag_ph.rebalance_force_1w_n,
@@ -764,12 +762,19 @@ fn main() {
         rag_ph.k2_thermal_drift_e
     );
     println!(
-        "  Si TED Q = {:.2e} (Q_tot={:.2e}) | Dual Mu-Metal S_B = {:.0} -> SUV spoof {:.2e} E (unshielded {:.1} E)",
-        rag_ph.q_ted_silicon,
-        rag_ph.q_total_silicon,
-        rag_ph.shield_factor_sb,
-        rag_ph.suv_mag_spoof_e,
-        rag_ph.suv_mag_spoof_unshielded_e
+        "  Derived 1ω self-cal CMRR (no trim_factor): lin = {:.2e} | ang = {:.2e} | Si Q_tot = {:.2e}",
+        rag_ph.derived_lin_cmrr, rag_ph.derived_ang_cmrr, rag_ph.q_total_silicon
+    );
+    println!(
+        "  Dual 1.5 mm Mu-Metal S_B = {:.0} -> SUV spoof {:.2e} E (unshielded {:.1} E)",
+        rag_ph.shield_factor_sb, rag_ph.suv_mag_spoof_e, rag_ph.suv_mag_spoof_unshielded_e
+    );
+    println!(
+        "  3D Lumps RAG self-grav ({} vox): sym 2ω = {:.4} E | ovality = {:.2} E/mm | Invar drift = {:.5} E/mK",
+        rag_sg.source_voxels,
+        rag_sg.symmetric_2w_bias_e,
+        rag_sg.ovality_2w_e_per_mm,
+        rag_sg.housing_grad_drift_e_per_mk
     );
     println!(
         "  Stochastic 2ω demod: recovered = {:.4} E (true 10.48) | k2 err = {:.1e} | 3ω mix err = {:.1e}",

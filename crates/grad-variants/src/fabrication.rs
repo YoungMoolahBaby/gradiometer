@@ -753,8 +753,137 @@ pub fn analyze_triaxial_inter_chamber_gravity(
     }
 }
 
-/// Export all fabricated BOM parts as **binary `.stl` AND `.3mf`**, plus cutaway assembly preview
-/// and `bom.json` into `out_dir`.
+/// Build the full 3-chamber `54.74°` cube-corner assembled head preview (spider frame + 3 mounted
+/// shielded chambers, with Bay 0 cutaway to expose internal bar, tungsten bobs & yokes).
+#[must_use]
+pub fn build_triaxial_assembly_preview_solid(d: &CrossedBarTorsion) -> Solid {
+    let shield = d.effective_magnetic_shield();
+    let lam_wall_mm = shield.thickness_mm + 1.0;
+    let r_sh2_out = shield.r2_mm + lam_wall_mm;
+    let center_to_center_mm = 2.0 * r_sh2_out + 16.0;
+    let r_bay_mm = center_to_center_mm / 2f64.sqrt();
+    let outer_sh = build_mumetal_shield_solid(shield.r2_mm, lam_wall_mm);
+    let cutaway_0 = build_single_axis_cutaway_solid(d);
+
+    let mut asm = build_triaxial_frame_solid(d);
+    for (k, t) in ChamberTriad::cube_corner_triads().into_iter().enumerate() {
+        let rot_mat = nalgebra::Matrix3::from_columns(&[t.x_hat, t.y_hat, t.z_hat]);
+        let q = UnitQuaternion::from_rotation_matrix(
+            &nalgebra::Rotation3::from_matrix_unchecked(rot_mat),
+        );
+        let bay = if k == 0 {
+            cutaway_0.clone()
+        } else {
+            outer_sh.clone()
+        };
+        asm = asm.union(bay.rotate(q).translate(t.z_hat * r_bay_mm));
+    }
+    asm
+}
+
+/// Diamond D10b: True 3D `Lumps` self-gravity of the stationary RAG Invar-36 housing + dual
+/// 1.5 mm Mu-Metal shields acting on the 4 spinning proof masses across one full revolution.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct RagSelfGravityReport {
+    /// Static `2ω` fake gravity gradient from axisymmetric housing+shields (mirror-symmetric -> ~0), E.
+    pub symmetric_2w_bias_e: f64,
+    /// `2ω` fake gravity gradient per mm of elliptical/asymmetric housing eccentricity, E / mm.
+    pub ovality_2w_e_per_mm: f64,
+    /// `2ω` self-gravity thermal-gradient drift (1 mK asymmetric ΔT across Invar-36 housing), E / mK.
+    pub housing_grad_drift_e_per_mk: f64,
+    pub source_voxels: usize,
+}
+
+/// Compute exact 3D CortenForge `Lumps` Newtonian self-gravity of the RAG Invar housing + dual
+/// 1.5 mm Mu-Metal shields on the 4 spinning proof masses (`r = 150 mm`) demodulated at `2ω`!
+#[must_use]
+pub fn analyze_rag_assembly_self_gravity(rag: &RotatingAccelerometer) -> RagSelfGravityReport {
+    let r_mm = rag.disk_radius_m * 1e3;
+    let r_m = rag.disk_radius_m;
+    let shield = rag.effective_magnetic_shield();
+    let lam_wall_mm = shield.thickness_mm + 1.0;
+    let rho_lam = 0.5 * (MU_METAL.density + AL_6061.density);
+    let h_sh = 36.0;
+
+    let housing = Lumps::new(&rag.housing_solid(), rag.housing_material.density, 8.0);
+    let sh1 = Lumps::new(
+        &Solid::cylinder(shield.r1_mm + lam_wall_mm, h_sh + lam_wall_mm)
+            .subtract(Solid::cylinder(shield.r1_mm, h_sh)),
+        rho_lam,
+        8.0,
+    );
+    let sh2 = Lumps::new(
+        &Solid::cylinder(shield.r2_mm + lam_wall_mm, h_sh + lam_wall_mm + 4.0)
+            .subtract(Solid::cylinder(shield.r2_mm, h_sh + 4.0)),
+        rho_lam,
+        8.0,
+    );
+    let mut all_lumps = Vec::with_capacity(housing.lumps.len() + sh1.lumps.len() + sh2.lumps.len());
+    all_lumps.extend(housing.lumps);
+    all_lumps.extend(sh1.lumps);
+    all_lumps.extend(sh2.lumps);
+    let enclosure = Lumps {
+        cell: 8.0,
+        lumps: all_lumps,
+    };
+
+    // Demodulate the exact 4-accelerometer `S(φ0)` around 32 angular steps over one full turn
+    let demod_2w_e = |src: &Lumps| -> f64 {
+        let steps = 32usize;
+        let mut acc_cos = 0.0;
+        let mut acc_sin = 0.0;
+        for step in 0..steps {
+            let phi0 = 2.0 * std::f64::consts::PI * (step as f64) / steps as f64;
+            let mut a = [0.0; 4];
+            for (k, ak) in a.iter_mut().enumerate() {
+                let phi = phi0 + k as f64 * std::f64::consts::FRAC_PI_2;
+                let pos = Point3::new(r_mm * phi.cos(), r_mm * phi.sin(), 0.0);
+                let t_hat = Vector3::new(-phi.sin(), phi.cos(), 0.0);
+                *ak = src.pull(&pos).g.dot(&t_hat);
+            }
+            let s = (a[0] + a[2]) - (a[1] + a[3]);
+            acc_cos += s * (2.0 * phi0).cos();
+            acc_sin += s * (2.0 * phi0).sin();
+        }
+        let norm = 2.0 * r_m * steps as f64;
+        (acc_cos / norm).hypot(acc_sin / norm) / EOTVOS
+    };
+
+    let symmetric_2w_bias_e = demod_2w_e(&enclosure);
+
+    // Quadrupole ovality sensitivity: stretch X by +ε, compress Y by -ε (area/mass preserved!)
+    let eps_oval = 1.0e-3; // ~0.18 mm radial ovality
+    let oval_enc = Lumps {
+        cell: enclosure.cell,
+        lumps: enclosure
+            .lumps
+            .iter()
+            .map(|(at, m)| {
+                (
+                    Point3::new(at.x * (1.0 + eps_oval), at.y * (1.0 - eps_oval), at.z),
+                    *m,
+                )
+            })
+            .collect(),
+    };
+    let oval_mm = eps_oval * (r_mm + 25.0);
+    let ovality_2w_e_per_mm = (demod_2w_e(&oval_enc) - symmetric_2w_bias_e).abs() / oval_mm;
+
+    // Asymmetric 2ω thermal expansion (cos(2θ) temperature warp of Invar-36 housing):
+    // δr(θ) = α_Invar * ΔT * R * cos(2θ) => equivalent radial ovality = α_Invar * R * 1 mK
+    let dr_1mk_mm = rag.housing_material.cte * (r_mm + 25.0) * 1.0e-3;
+    let housing_grad_drift_e_per_mk = ovality_2w_e_per_mm * dr_1mk_mm;
+
+    RagSelfGravityReport {
+        symmetric_2w_bias_e,
+        ovality_2w_e_per_mm,
+        housing_grad_drift_e_per_mk,
+        source_voxels: enclosure.lumps.len(),
+    }
+}
+
+/// Export all fabricated BOM parts as **binary `.stl` AND `.3mf`**, plus single-axis cutaway,
+/// full 3-chamber `54.74°` cube-corner assembly preview, 6-part RAG BOM, and `bom.json` into `out_dir`.
 pub fn export_fabrication_package(
     design: &CrossedBarTorsion,
     out_dir: &Path,
@@ -781,6 +910,38 @@ pub fn export_fabrication_package(
     .map_err(|e| format!("save_stl cutaway: {e:?}"))?;
     save_3mf(&cutaway_mesh, out_dir.join("00_assembly_cutaway.3mf"))
         .map_err(|e| format!("save_3mf cutaway: {e:?}"))?;
+
+    // Export full 3-chamber 54.74° cube-corner triaxial assembly preview
+    let tri_asm = build_triaxial_assembly_preview_solid(design);
+    let mut tri_mesh = tri_asm.mesh(3.5).geometry;
+    let _ = repair_mesh(&mut tri_mesh, &RepairParams::for_cad());
+    save_stl(
+        &tri_mesh,
+        out_dir.join("00_triaxial_assembly_54deg.stl"),
+        true,
+    )
+    .map_err(|e| format!("save_stl triaxial: {e:?}"))?;
+
+    // Export co-champion 6-part 3-disk RAG-FTG BOM into `rag_ftg/` subdirectory
+    let rag_dir = out_dir.join("rag_ftg");
+    std::fs::create_dir_all(&rag_dir).map_err(|e| format!("mkdir {}: {e}", rag_dir.display()))?;
+    let (rag_rep, rag_parts) = build_rag_fabrication_package(&RotatingAccelerometer::ftg_precision());
+    for part in &rag_parts {
+        save_stl(
+            &part.mesh,
+            rag_dir.join(format!("{}.stl", part.report.part_id)),
+            true,
+        )
+        .map_err(|e| format!("save_stl rag: {e:?}"))?;
+        save_3mf(
+            &part.mesh,
+            rag_dir.join(format!("{}.3mf", part.report.part_id)),
+        )
+        .map_err(|e| format!("save_3mf rag: {e:?}"))?;
+    }
+    let rag_json = serde_json::to_string_pretty(&rag_rep).map_err(|e| format!("json: {e}"))?;
+    std::fs::write(rag_dir.join("bom.json"), rag_json)
+        .map_err(|e| format!("write rag bom.json: {e}"))?;
 
     let bom_json = serde_json::to_string_pretty(&report).map_err(|e| format!("json: {e}"))?;
     std::fs::write(out_dir.join("bom.json"), bom_json)

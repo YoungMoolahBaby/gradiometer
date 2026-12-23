@@ -5,9 +5,9 @@ targeting security void, tunnel, hidden-room, and shielded-mass detection, model
 [CortenForge](https://github.com/via-balaena/CortenForge) 0.10.0.
 
 ```
-cargo test --workspace                            # 117/117 verified physics, FEM, stochastic MuJoCo/RAG, servo, TED/UHV/NEG, EM, 3D self-grav, USGS/tilt seismic, optics/thermal, shock, 3-axis triaxial & CAD checks
+cargo test --workspace                            # 118/118 verified physics, FEM, stochastic MuJoCo/RAG, servo, TED/UHV/NEG, EM, 3D self-grav, USGS/tilt seismic, optics/thermal, shock, 3-axis triaxial & CAD checks
 cargo clippy --workspace --all-targets -- -D warnings  # zero-warning CI gate
-cargo run                                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–4B + D1–D10
+cargo run                                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–4B + D1–D10b
 cargo run -- --json report.json                   # export machine-readable scorecard + optimization JSON
 cargo run -- --fab out_fab/                       # export watertight STL + 3MF BOM parts, cutaway assembly & bom.json
 ```
@@ -28,7 +28,7 @@ cargo run -- --fab out_fab/                       # export watertight STL + 3MF 
   6. `superconducting` — Cryogenic 4.2 K Niobium + DC-SQUID Superconducting SGG (Paik/Moody class)
 - **`crates/grad-mission`**: 3D security scenes, Neyman-Pearson detection, clutter-robust VarPro 3D full-tensor inversion + Fisher/CRLB + GLRT threat classifier, Gate 4 optimizer, and 100 m security corridor survey planner.
 
-## Key Results (`cargo run`, 2026-12-22, 117/117 physics checks passing, D1–D10 Both Room-Temp Champions Hardened)
+## Key Results (`cargo run`, 2026-12-22, 118/118 physics checks passing, D1–D10b Instrument Foundation 100% Closed)
 
 ### 100 m Border-Corridor Sweep (10 m deep 2 m tunnel, >=5σ worst-case, <=0.25 m depth 1σ)
 
@@ -47,7 +47,7 @@ cargo run -- --fab out_fab/                       # export watertight STL + 3MF 
 | `gas_elinvar` | 863 E | 2157 E | 86.3 E | 5162 E | 0.276 mm | 1g `dE/dT` drift |
 | `crossed_bar_ft` (3-axis) | **0.004 E** | **0.081 E** | **0.002 E** | 18.71 E | **0.000 mm** | drift / centrif / lin_vib |
 | `crossed_bar_opt` (17.5 kg, 3-axis 1g) | **0.0142 E** | **0.254 E** | — | — | **0.009 mm*** | triaxial 1g + tilt vib |
-| `rag_ftg` (60.9 kg, 3-disk 2ω) | 0.058 E | **0.097 E** | 0.083 E | **7.14 E** | 0.325 mm* | thermal / centrif / 3ω vib |
+| `rag_ftg` (60.9 kg, 3-disk 2ω) | 0.058 E | 0.273 E | 0.083 E | 83.97 E | 0.325 mm* | 3ω heterodyne / thermal |
 
 *\*`rag_ftg` sag is closed-loop-nulled `1ω` dynamic component on canted umbrella disks.*
 
