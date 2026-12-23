@@ -1,11 +1,22 @@
 //! Statistical security detection performance: SNR, Neyman-Pearson Pd/Pfa, and max detection depth.
 
-use nalgebra::Point3;
+use nalgebra::{Matrix3, Point3};
 use serde::{Deserialize, Serialize};
 
+use grad_core::triaxial::{ChamberTriad, build_observation_matrix, independent_from_tensor};
 use grad_core::variant::{Scorecard, TensorChannel};
 
 use crate::scene::SecurityScene;
+
+/// Exact 6-channel matched-filter signal norm `‖H g‖₂` (Eötvös) seen by a `54.74°` cube-corner
+/// 3-axis full-tensor gradiometer whose 6 local quadrupole channels have i.i.d. noise `σ_ch`.
+/// For a pure vertical uniaxial gradient `diag(-0.5, -0.5, +1) E`, equals `√3 / 2 = 1 / 1.1547`.
+#[must_use]
+pub fn cube_corner_matched_signal_e(gamma_e: &Matrix3<f64>) -> f64 {
+    let h = build_observation_matrix(&ChamberTriad::cube_corner_triads());
+    let g = independent_from_tensor(gamma_e);
+    (h * g).norm()
+}
 
 /// Complementary error function `erfc(x)` (Abramowitz & Stegun 7.1.26, max error < 1.5e-7).
 #[must_use]
@@ -39,10 +50,17 @@ pub struct DetectionResult {
 }
 
 /// Evaluate single-station detection directly over the origin for `scene`.
+/// For `54.74°` cube-corner 3-axis full-tensor heads (`scorecard.triaxial.is_some()` or `rag_ftg`),
+/// uses exact 6-channel matched-filter SNR `‖H g‖₂ / σ_ch` (Diamond D11).
 #[must_use]
 pub fn evaluate_detection(scorecard: &Scorecard, scene: &SecurityScene) -> DetectionResult {
     let gamma_e = scene.target_pull_at_m(&Point3::origin()).eotvos();
-    let signal_e = scorecard.channel.signal_e(&gamma_e);
+    let is_cube_corner = scorecard.triaxial.is_some() || scorecard.variant_id == "rag_ftg";
+    let signal_e = if is_cube_corner {
+        cube_corner_matched_signal_e(&gamma_e)
+    } else {
+        scorecard.channel.signal_e(&gamma_e)
+    };
     let snr = if scorecard.noise.total_e > 0.0 {
         signal_e / scorecard.noise.total_e
     } else {

@@ -1,6 +1,6 @@
 //! Verification checks for security mission inversion and detection math.
 
-use nalgebra::{Point3, Vector3};
+use nalgebra::{Matrix3, Point3, Vector3};
 
 use grad_core::checks::Check;
 use grad_core::environment::Environment;
@@ -8,27 +8,34 @@ use grad_core::exact;
 use grad_core::gravity::point_mass;
 use grad_core::materials::HOST_ROCK_DENSITY;
 use grad_core::tolerance::Rng;
+use grad_core::triaxial::{
+    ChamberTriad, analyze_tensor_operator, build_observation_matrix, independent_from_tensor,
+};
 use grad_core::variant::GradiometerVariant;
 use grad_variants::crossed_bar::CrossedBarTorsion;
 use grad_variants::rag::RotatingAccelerometer;
 
 use crate::clutter::{
-    ThreatClass, invert_tunnel_and_clutter, invert_tunnel_with_background, tunnel_crlb,
+    ThreatClass, cube_corner_weight_matrix, invert_tunnel_and_clutter,
+    invert_tunnel_with_background, tunnel_crlb, tunnel_crlb_weighted,
 };
-use crate::detection::{detection_probability, erfc_approx};
+use crate::detection::{cube_corner_matched_signal_e, detection_probability, erfc_approx};
 use crate::inversion::{TensorStation, invert_compact, invert_tunnel};
 use crate::multihyp::{
     MultiHypClass, classify_2d_survey, invert_arbitrary_tunnel, invert_finite_tunnel,
-    make_2d_grid_positions,
+    invert_finite_tunnel_blind, make_2d_grid_positions,
 };
 use crate::optimizer::{DesignConstraints, optimize_crossed_bar};
 use crate::planner::{
     SurveySpec, compare_multi_env_corridor, cube_corner_gzz_noise_gain, plan_corridor_survey,
 };
 use crate::scene::SecurityScene;
+use crate::survey_qa::{
+    RawTriaxialStation, analyze_tripod_tilt_spec, reconstruct_and_gate_stations,
+};
 use crate::terrain::{
-    TerrainFeature, TerrainModel, estimate_terrain_scale_nettleton, make_tripod_grid_positions,
-    run_border_terrain_benchmark,
+    TerrainFeature, TerrainModel, classify_2d_survey_with_terrain,
+    estimate_terrain_scale_nettleton, make_tripod_grid_positions, run_border_terrain_benchmark,
 };
 
 /// Run all mission-level verification checks.
@@ -613,6 +620,159 @@ pub fn all() -> Vec<Check> {
         what: "Layer 5B planner: D8 gzz gain (2/√3) wired across quiet/urban/mobile",
         off: env_logic_ok,
         limit: 1e-4,
+    });
+
+    // 19. Diamond D11: Exact 6-ch cube-corner GLS metric H^T H, covariance identity & matched-filter SNR
+    let pure_gzz = Matrix3::new(-0.5, 0.0, 0.0, 0.0, -0.5, 0.0, 0.0, 0.0, 1.0);
+    let mf_err = (cube_corner_matched_signal_e(&pure_gzz) - 3.0_f64.sqrt() * 0.5).abs();
+    let h_cube = build_observation_matrix(&ChamberTriad::cube_corner_triads());
+    let (pinv_cube, _, _) = analyze_tensor_operator(&h_cube);
+    let w_cube = cube_corner_weight_matrix();
+    let cov_id_err = (w_cube.try_inverse().unwrap() - pinv_cube * pinv_cube.transpose()).norm();
+    let crlb_gls = tunnel_crlb_weighted(
+        &stations,
+        true_x,
+        true_depth,
+        true_lam,
+        &w_cube,
+        0.05,
+        true,
+    );
+    let gls_ok = if crlb_gls.sigma_depth_m > 0.0 && crlb_gls.sigma_depth_m < 0.25 {
+        mf_err.max(cov_id_err)
+    } else {
+        99.0
+    };
+    checks.push(Check {
+        what: "Diamond D11: exact 6-ch cube-corner GLS H^T H & matched-filter SNR",
+        off: gls_ok,
+        limit: 1e-11,
+    });
+
+    // 20. Diamond D11: Laplace closure station-fault gate catches & drops bumped station #12
+    let mut qa_rng = Rng::seeded(0xD110_2026_0000_0002);
+    let raw_6ch_stations: Vec<RawTriaxialStation> = grid_pts
+        .iter()
+        .enumerate()
+        .map(|(idx, &pos)| {
+            let g_world = angled_scene.total_pull_at_m(&Point3::from(pos)).eotvos();
+            let g_ind = independent_from_tensor(&g_world)
+                + nalgebra::Vector5::from_column_slice(&bg_true);
+            let mut m6 = h_cube * g_ind;
+            for ch in 0..6 {
+                m6[ch] += qa_rng.normal() * 0.05;
+            }
+            if idx == 12 {
+                // Inject +50 E single-axis bump/fault on chamber 0 scissors channel!
+                m6[0] += 50.0;
+            }
+            RawTriaxialStation {
+                position_m: pos,
+                raw_6ch_e: [m6[0], m6[1], m6[2], m6[3], m6[4], m6[5]],
+            }
+        })
+        .collect();
+    let gate_rep = reconstruct_and_gate_stations(&raw_6ch_stations, 0.05, 5.0);
+    let gated_est = invert_arbitrary_tunnel(&gate_rep.accepted_stations, (2.0, 20.0), true);
+    let gate_err = if gate_rep.rejected_indices == vec![12] && gate_rep.accepted_stations.len() == 24
+    {
+        (gated_est.azimuth_rad - az_true)
+            .abs()
+            .to_degrees()
+            .max((gated_est.depth_m - depth_true).abs() * 10.0)
+    } else {
+        99.0
+    };
+    checks.push(Check {
+        what: "Diamond D11: Laplace closure gate drops bumped station & saves inversion",
+        off: gate_err,
+        limit: 1.0,
+    });
+
+    // 21. Diamond D11: Earth 3086 E SO(3) tripod-tilt leak (0.05° -> 4.04 E) & 1.5 µrad tiltmeter recovery
+    let tilt_rep = analyze_tripod_tilt_spec(0.017, 0.05, 1.5, 0xD110_2026_0000_0003);
+    let expected_uncal = 4629.0 * 0.05_f64.to_radians();
+    let tilt_err = if tilt_rep.uncal_survey_rms_e > 1.5
+        && tilt_rep.comp_survey_rms_e < 0.03
+        && tilt_rep.uncal_survey_depth_err_m > 0.25
+        && tilt_rep.compensated_leak_e < 0.01
+        && tilt_rep.max_tiltmeter_noise_urad < 2.5
+    {
+        (tilt_rep.uncal_leak_e - expected_uncal)
+            .abs()
+            .max(tilt_rep.comp_survey_az_err_deg)
+            .max(tilt_rep.comp_survey_depth_err_m * 10.0)
+    } else {
+        99.0
+    };
+    checks.push(Check {
+        what: "Diamond D11: Earth 3086 E tripod-tilt leak & <=2 µrad inclinometer recovery",
+        off: tilt_err,
+        limit: 0.5,
+    });
+
+    // 22. Diamond D11: Blind 6-way StoppedFiniteTunnel + per-material terrain-marginalized +20% wet-soil classifier
+    let fin_blind = invert_finite_tunnel_blind(&fin_st);
+    let fin_blind_err = (fin_blind.centre_x_m - 1.1)
+        .abs()
+        .max((fin_blind.centre_y_m + 0.8).abs())
+        .max((fin_blind.depth_m - 4.8).abs())
+        .max((fin_blind.half_length_m - 4.5).abs());
+    let mh_fin = classify_2d_survey(&fin_st, 0.05);
+
+    let (soil_tmpl, wall_fixed) = terrain.station_tensors_by_material(&tripod_grid);
+    let mut wet_rng = Rng::seeded(0xD110_2026_0000_0004);
+    // (a) Clear ground with +20% wet soil + known 1.0x concrete wall -> BackgroundOnly (NO false alarm!)
+    let wet_clear_mixed: Vec<TensorStation> = tripod_grid
+        .iter()
+        .enumerate()
+        .map(|(i, &pos)| {
+            let mut m = [0.0; 5];
+            for k in 0..5 {
+                m[k] = 1.20 * soil_tmpl[i][k] + wall_fixed[i][k] + bg_true[k] + wet_rng.normal() * 0.05;
+            }
+            TensorStation {
+                position_m: pos,
+                measured_e: m,
+            }
+        })
+        .collect();
+    let cls_wet_clear =
+        classify_2d_survey_with_terrain(&wet_clear_mixed, &soil_tmpl, &wall_fixed, 0.05);
+
+    // (b) Blind 53°/11° tunnel under +20% wet soil + known 1.0x concrete wall -> DeepSmugglingTunnel!
+    let wet_tun_mixed: Vec<TensorStation> = tripod_grid
+        .iter()
+        .enumerate()
+        .map(|(i, &pos)| {
+            let mut m = angled_scene.total_pull_at_m(&Point3::from(pos)).independent_e();
+            for k in 0..5 {
+                m[k] += 1.20 * soil_tmpl[i][k] + wall_fixed[i][k] + bg_true[k] + wet_rng.normal() * 0.05;
+            }
+            TensorStation {
+                position_m: pos,
+                measured_e: m,
+            }
+        })
+        .collect();
+    let cls_wet_tun =
+        classify_2d_survey_with_terrain(&wet_tun_mixed, &soil_tmpl, &wall_fixed, 0.05);
+
+    let d11_cls_err = if mh_fin.winner == MultiHypClass::StoppedFiniteTunnel
+        && cls_wet_clear.winner == MultiHypClass::BackgroundOnly
+        && cls_wet_tun.winner == MultiHypClass::DeepSmugglingTunnel
+    {
+        fin_blind_err
+            .max((cls_wet_clear.winning_soil_scale - 1.20).abs())
+            .max((cls_wet_tun.winning_soil_scale - 1.20).abs())
+            .max((cls_wet_tun.best_tunnel.tunnel.depth_m - depth_true).abs())
+    } else {
+        99.0
+    };
+    checks.push(Check {
+        what: "Diamond D11: blind StoppedFiniteTunnel & +20% wet-soil marginalized classifier",
+        off: d11_cls_err,
+        limit: 0.15,
     });
 
     checks

@@ -6,12 +6,13 @@
 //! - Arbitrarily large constant regional/hillside/building background tensors (`B_0 ∈ ℝ^5`)
 //! - Unmodeled compact positive-mass surface clutter (parked vehicles, equipment, operators).
 
-use nalgebra::{DMatrix, DVector, Point3, Unit, Vector3};
+use nalgebra::{DMatrix, DVector, Matrix5, Point3, Unit, Vector3, Vector5};
 use serde::{Deserialize, Serialize};
 
 use grad_core::exact;
 use grad_core::gravity::point_mass;
 use grad_core::materials::HOST_ROCK_DENSITY;
+use grad_core::triaxial::{ChamberTriad, build_observation_matrix};
 
 use crate::inversion::TensorStation;
 
@@ -113,16 +114,28 @@ fn varpro_residuals(stations: &[TensorStation], pred: &[[f64; 5]]) -> (DVector<f
     (r, bg)
 }
 
-/// Compute exact Fisher / Cramér-Rao 1σ uncertainties for a horizontal tunnel `(x, depth, λ)`
-/// observed at `stations` with per-component Gaussian noise `noise_sigma_e` (in Eötvös),
-/// accounting for an unknown constant 5-component regional background tensor (marginalized via
-/// variable projection).
+/// Exact `5×5` Generalized Least Squares precision weight matrix `W = H^T H` for a `54.74°`
+/// cube-corner 3-axis full-tensor gradiometer whose 6 local quadrupole channels have i.i.d. noise
+/// `σ_ch² I_6`. Accounts for exact inter-component noise correlations in world `[Γ_xx, Γ_yy, Γ_xy, Γ_xz, Γ_yz]`.
 #[must_use]
-pub fn tunnel_crlb(
+pub fn cube_corner_weight_matrix() -> Matrix5<f64> {
+    let h = build_observation_matrix(&ChamberTriad::cube_corner_triads());
+    h.transpose() * h
+}
+
+/// Compute exact Fisher / Cramér-Rao 1σ uncertainties for a horizontal tunnel `(x, depth, λ)`
+/// observed at `stations` under an arbitrary symmetric positive-definite `5×5` per-station
+/// precision weight matrix `weight_5x5` (e.g. `W = H^T H` for cube-corner 6-channel GLS, or
+/// `I_5` for isotropic world-component noise) and channel noise `noise_sigma_e` (Eötvös),
+/// accounting for an unknown constant 5-component regional background tensor (marginalized via
+/// station mean-centering, which remains exact for any constant SPD `W`).
+#[must_use]
+pub fn tunnel_crlb_weighted(
     stations: &[TensorStation],
     x_m: f64,
     depth_m: f64,
     lambda_kg_m: f64,
+    weight_5x5: &Matrix5<f64>,
     noise_sigma_e: f64,
     marginalize_background: bool,
 ) -> TunnelCrlb {
@@ -167,8 +180,28 @@ pub fn tunnel_crlb(
         jac.set_column(col, &diff);
     }
 
-    let jtj = jac.transpose() * &jac;
-    let cov = jtj
+    // Exact GLS Fisher matrix: F = (1/σ²) Σ_i J_i^T W J_i
+    let mut jtwj = nalgebra::Matrix3::<f64>::zeros();
+    for i in 0..n {
+        let mut cols = [Vector5::<f64>::zeros(); 3];
+        for c in 0..3 {
+            for k in 0..5 {
+                cols[c][k] = jac[(i * 5 + k, c)];
+            }
+        }
+        for a in 0..3 {
+            let w_ja = weight_5x5 * cols[a];
+            for b in a..3 {
+                let v = cols[b].dot(&w_ja);
+                jtwj[(a, b)] += v;
+                if a != b {
+                    jtwj[(b, a)] += v;
+                }
+            }
+        }
+    }
+
+    let cov = jtwj
         .try_inverse()
         .expect("Fisher information matrix should be nonsingular for multi-station survey")
         * (noise_sigma_e * noise_sigma_e);
@@ -188,6 +221,30 @@ pub fn tunnel_crlb(
         sigma_lambda_kg_m,
         sigma_radius_m,
     }
+}
+
+/// Compute exact Fisher / Cramér-Rao 1σ uncertainties for a horizontal tunnel `(x, depth, λ)`
+/// observed at `stations` with isotropic per-component Gaussian noise `noise_sigma_e` (in Eötvös),
+/// accounting for an unknown constant 5-component regional background tensor (marginalized via
+/// variable projection).
+#[must_use]
+pub fn tunnel_crlb(
+    stations: &[TensorStation],
+    x_m: f64,
+    depth_m: f64,
+    lambda_kg_m: f64,
+    noise_sigma_e: f64,
+    marginalize_background: bool,
+) -> TunnelCrlb {
+    tunnel_crlb_weighted(
+        stations,
+        x_m,
+        depth_m,
+        lambda_kg_m,
+        &Matrix5::identity(),
+        noise_sigma_e,
+        marginalize_background,
+    )
 }
 
 /// Invert a survey for a horizontal tunnel `(x, depth, λ)` PLUS an arbitrary unknown 5-component

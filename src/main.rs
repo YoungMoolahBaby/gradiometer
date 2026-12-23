@@ -30,12 +30,18 @@ use grad_mission::clutter::invert_tunnel_and_clutter;
 use grad_mission::detection::{evaluate_detection, max_detection_depth_m};
 use grad_mission::inversion::{TensorStation, invert_tunnel};
 use grad_mission::multihyp::{
-    classify_2d_survey, invert_finite_tunnel, make_2d_grid_positions,
+    classify_2d_survey, invert_finite_tunnel_blind, make_2d_grid_positions,
 };
 use grad_mission::optimizer::{DesignConstraints, optimize_crossed_bar};
 use grad_mission::planner::{SurveySpec, compare_multi_env_corridor, plan_corridor_survey};
 use grad_mission::scene::SecurityScene;
-use grad_mission::terrain::run_border_terrain_benchmark;
+use grad_mission::survey_qa::{
+    RawTriaxialStation, analyze_tripod_tilt_spec, reconstruct_and_gate_stations,
+};
+use grad_mission::terrain::{
+    TerrainModel, classify_2d_survey_with_terrain, make_tripod_grid_positions,
+    run_border_terrain_benchmark,
+};
 use grad_variants::crossed_bar::CrossedBarTorsion;
 use grad_variants::fabrication::{
     analyze_assembly_self_gravity, analyze_rag_assembly_self_gravity,
@@ -668,13 +674,17 @@ fn main() {
         }],
         clutter: Vec::new(),
     };
-    let fin_est = invert_finite_tunnel(&build_grid(&fin_demo, &mut rng), [0.5, 0.0, 4.0, 0.5, 3.5, -6000.0]);
+    let fin_grid = build_grid(&fin_demo, &mut rng);
+    let fin_est = invert_finite_tunnel_blind(&fin_grid);
+    let mh_fin = classify_2d_survey(&fin_grid, sigma_l5);
     println!(
         "  Utility pipe (1.6 m, r=0.35 m): {:?} (P={:.4}) | Hidden room (4x4x3 m @ 6 m): {:?} (P={:.4})",
         mh_pipe.winner, mh_pipe.winner_posterior, mh_room.winner, mh_room.winner_posterior
     );
     println!(
-        "  Stopped finite tunnel (true L/2=4.50 m, 37°): est ({:+.2}, {:+.2}) m, z={:.2} m, az={:.1}°, L/2={:.2} m",
+        "  Stopped finite tunnel (blind, true L/2=4.50 m, 37°): {:?} (P={:.4}) | est ({:+.2}, {:+.2}) m, z={:.2} m, az={:.1}°, L/2={:.2} m",
+        mh_fin.winner,
+        mh_fin.winner_posterior,
         fin_est.centre_x_m,
         fin_est.centre_y_m,
         fin_est.depth_m,
@@ -682,7 +692,7 @@ fn main() {
         fin_est.half_length_m
     );
 
-    // 5d. Layer 5B: 3D Topographic Terrain Gravity Modeling & Subtraction (Berm + Ditch + Retaining Wall)
+    // 5d. Layer 5B + Diamond D11: 3D Topographic Terrain Subtraction, Per-Material Margin, Tilt QA & Laplace Gate
     let ter_rep = run_border_terrain_benchmark(sigma_l5, 0x15B0_2026_0000_0001);
     println!(
         "\n=== Layer 5B: 3D CortenForge Terrain Subtraction (Berm + Ditch + Wall, {} voxels) ===",
@@ -711,6 +721,75 @@ fn main() {
         ter_rep.joint_cal_az_err_deg,
         ter_rep.joint_cal_depth_err_m,
         ter_rep.lidar_10cm_dem_rms_e
+    );
+
+    // 5e. Diamond D11: Field Survey QA (Tripod 3086 E Tilt, Laplace Closure Fault Gate, Per-Material +20% Wet-Soil Classifier)
+    let tilt_rep = analyze_tripod_tilt_spec(0.017, 0.05, 1.5, 0xD110_2026_0000_0003);
+    let h_cube = grad_core::triaxial::build_observation_matrix(
+        &grad_core::triaxial::ChamberTriad::cube_corner_triads(),
+    );
+    let raw_6ch: Vec<RawTriaxialStation> = grid_pts
+        .iter()
+        .enumerate()
+        .map(|(idx, &pos)| {
+            let g_ind = grad_core::triaxial::independent_from_tensor(
+                &angled_demo.total_pull_at_m(&Point3::from(pos)).eotvos(),
+            ) + nalgebra::Vector5::from_column_slice(&bg_wall);
+            let mut m6 = h_cube * g_ind;
+            for ch in 0..6 {
+                m6[ch] += rng.normal() * sigma_l5;
+            }
+            if idx == 12 {
+                m6[0] += 50.0;
+            }
+            RawTriaxialStation {
+                position_m: pos,
+                raw_6ch_e: [m6[0], m6[1], m6[2], m6[3], m6[4], m6[5]],
+            }
+        })
+        .collect();
+    let gate_rep = reconstruct_and_gate_stations(&raw_6ch, sigma_l5, 5.0);
+    let ter_model = TerrainModel::border_corridor_rugged();
+    let tripod_grid = make_tripod_grid_positions(5, 5, 3.0, 1.0);
+    let (soil_t, wall_t) = ter_model.station_tensors_by_material(&tripod_grid);
+    let wet_clear_st: Vec<TensorStation> = tripod_grid
+        .iter()
+        .enumerate()
+        .map(|(i, &pos)| {
+            let mut m = [0.0; 5];
+            for k in 0..5 {
+                m[k] = 1.20 * soil_t[i][k] + wall_t[i][k] + bg_wall[k] + rng.normal() * sigma_l5;
+            }
+            TensorStation {
+                position_m: pos,
+                measured_e: m,
+            }
+        })
+        .collect();
+    let cls_wet_clear = classify_2d_survey_with_terrain(&wet_clear_st, &soil_t, &wall_t, sigma_l5);
+    println!("\n=== Diamond D11: Field Survey QA (3086 E Tripod Tilt, Laplace Gate & Per-Material Terrain Classifier) ===");
+    println!(
+        "  Earth 3086 E tilt (4629 E/rad, 10 m tunnel): ±0.05° uncal = {:.2} E leak (RMS {:.2} E, {:.1}° az / {:.2} m z) -> 1.5 µrad = {:.4} E (RMS {:.4} E, {:.2}° az / {:.3} m z) | spec <= {:.2} µrad",
+        tilt_rep.uncal_leak_e,
+        tilt_rep.uncal_survey_rms_e,
+        tilt_rep.uncal_survey_az_err_deg,
+        tilt_rep.uncal_survey_depth_err_m,
+        tilt_rep.compensated_leak_e,
+        tilt_rep.comp_survey_rms_e,
+        tilt_rep.comp_survey_az_err_deg,
+        tilt_rep.comp_survey_depth_err_m,
+        tilt_rep.max_tiltmeter_noise_urad
+    );
+    println!(
+        "  Laplace closure station gate (5σ): dropped {:?} (|c·m|={:.1} E vs max healthy {:.3} E) -> {}/25 clean stations",
+        gate_rep.rejected_indices,
+        gate_rep.max_rejected_closure_e,
+        gate_rep.max_accepted_closure_e,
+        gate_rep.accepted_stations.len()
+    );
+    println!(
+        "  Per-material terrain classifier (+20% wet soil + known concrete, NO tunnel): {:?} (P={:.4}, est ρ_soil={:.4}x)",
+        cls_wet_clear.winner, cls_wet_clear.winner_posterior, cls_wet_clear.winning_soil_scale
     );
 
     // 6. Layer 3B: Live 4-DOF Closed-Loop MuJoCo Digital Twin of the Gate 4 Optimized Head

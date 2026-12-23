@@ -69,15 +69,17 @@ pub struct CompactVarProEstimate {
     pub iterations: usize,
 }
 
-/// Five-way operational security threat classification hypothesis.
+/// Six-way operational security threat classification hypothesis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MultiHypClass {
     /// Background / sensor noise only (no significant anomaly).
     BackgroundOnly,
-    /// Shallow small-diameter utility conduit / water pipe (`depth <= 2.5 m`, `r <= 0.50 m`).
+    /// Shallow small-diameter utility conduit / water pipe (`depth <= 2.4 m`, `r <= 0.55 m`).
     ShallowUtilityPipe,
-    /// Deep or large-bore smuggling tunnel (arbitrary azimuth & dip).
+    /// Deep or large-bore smuggling tunnel (arbitrary azimuth & dip, extends across grid).
     DeepSmugglingTunnel,
+    /// Terminated / stopped finite-length smuggling tunnel (`2.5 <= half_length <= 12 m`).
+    StoppedFiniteTunnel,
     /// Compact subterranean hidden room / bunker / vault (`mass < 0`).
     HiddenRoomVoid,
     /// Buried shielded high-Z contraband (`mass > 0`, `z < -0.5 m`).
@@ -105,6 +107,7 @@ pub struct MultiHypResult {
     pub glrt_vs_null: f64,
     pub scores: Vec<HypothesisScore>,
     pub best_tunnel: ArbitraryTunnelEstimate,
+    pub best_finite_tunnel: FiniteTunnelEstimate,
     pub best_void: CompactVarProEstimate,
     pub best_positive: CompactVarProEstimate,
 }
@@ -455,6 +458,40 @@ pub fn invert_finite_tunnel(stations: &[TensorStation], init: [f64; 6]) -> Finit
     }
 }
 
+/// Blind, auto-seeded 6-DOF inversion of a finite-length stopped tunnel segment (zero manual
+/// initial guess required!): seeds the tunnel line from `invert_arbitrary_tunnel`, scans along
+/// strike for center & half-length via fast linear projection, then polishes with 6-DOF LM.
+#[must_use]
+pub fn invert_finite_tunnel_blind(stations: &[TensorStation]) -> FiniteTunnelEstimate {
+    let line = invert_arbitrary_tunnel(stations, (1.5, 20.0), false);
+    let az = line.azimuth_rad;
+    let (sa, ca) = az.sin_cos();
+    let x0 = line.perp_offset_m * ca;
+    let y0 = -line.perp_offset_m * sa;
+    let depth0 = line.depth_m.clamp(1.5, 18.0);
+
+    let mut best_ssr = f64::INFINITY;
+    let mut best_seed = [x0, y0, depth0, az, 4.5, line.linear_mass_kg_m.min(-500.0)];
+
+    for &s_along in &[-4.0, -2.0, 0.0, 2.0, 4.0] {
+        let cx = x0 + s_along * sa;
+        let cy = y0 + s_along * ca;
+        for &hl in &[2.5, 4.5, 7.5, 11.0] {
+            let unit_pred: Vec<[f64; 5]> = stations
+                .iter()
+                .map(|st| finite_tunnel_5_e(cx, cy, depth0, az, hl, 1000.0, st.position_m))
+                .collect();
+            let (alpha, ssr) = optimal_linear_scale(stations, &unit_pred);
+            if alpha < 0.0 && ssr < best_ssr {
+                best_ssr = ssr;
+                best_seed = [cx, cy, depth0, az, hl, alpha * 1000.0];
+            }
+        }
+    }
+
+    invert_finite_tunnel(stations, best_seed)
+}
+
 /// Invert a 2D full-tensor survey for a compact 3D anomaly `(x, y, z, mass)` + VarPro regional
 /// background `B_0`, constrained to either negative mass (`void_only = true`) or positive mass
 /// (`void_only = false`).
@@ -632,13 +669,22 @@ pub fn classify_2d_survey(stations: &[TensorStation], noise_sigma_e: f64) -> Mul
     let chi2_tun = ssr_tun / sig2;
     let bic_tun = chi2_tun + 10.0 * ln_n;
 
-    // H3: Compact subterranean hidden room / bunker void (z in [-25, -1.5] m, mass < 0, k = 5 + 4 = 9)
+    // H3: Stopped finite-length horizontal tunnel segment (blind auto-seeded, k = 5 + 6 = 11,
+    //     restricted to genuinely elongated stopped tunnels 2.5 <= L/2 <= 12.0 m so it stays
+    //     distinct from compact hidden rooms & infinite tunnels!)
+    let fin_tun = invert_finite_tunnel_blind(stations);
+    let fin_valid = (2.5..=12.0).contains(&fin_tun.half_length_m) && fin_tun.depth_m >= 2.0;
+    let ssr_fin = fin_tun.rms_residual_e.powi(2) * m_obs;
+    let chi2_fin = if fin_valid { ssr_fin / sig2 } else { chi2_0 + 1e6 };
+    let bic_fin = chi2_fin + 11.0 * ln_n;
+
+    // H4: Compact subterranean hidden room / bunker void (z in [-25, -1.5] m, mass < 0, k = 5 + 4 = 9)
     let void_est = invert_compact_varpro(stations, (-25.0, -1.5), true);
     let ssr_void = void_est.rms_residual_e.powi(2) * m_obs;
     let chi2_void = ssr_void / sig2;
     let bic_void = chi2_void + 9.0 * ln_n;
 
-    // H4: Positive-mass anomaly (buried high-Z contraband z < -0.5 m vs surface clutter z >= -0.5 m, k = 9)
+    // H5: Positive-mass anomaly (buried high-Z contraband z < -0.5 m vs surface clutter z >= -0.5 m, k = 9)
     let pos_est = invert_compact_varpro(stations, (-15.0, 3.5), false);
     let pos_class = if pos_est.z_m < -0.5 {
         MultiHypClass::BuriedHighZContraband
@@ -653,6 +699,7 @@ pub fn classify_2d_survey(stations: &[TensorStation], noise_sigma_e: f64) -> Mul
         (MultiHypClass::BackgroundOnly, (ssr0 / m_obs).sqrt(), chi2_0, bic_0),
         (MultiHypClass::ShallowUtilityPipe, pipe.rms_residual_e, chi2_pipe, bic_pipe),
         (MultiHypClass::DeepSmugglingTunnel, tunnel.rms_residual_e, chi2_tun, bic_tun),
+        (MultiHypClass::StoppedFiniteTunnel, fin_tun.rms_residual_e, chi2_fin, bic_fin),
         (MultiHypClass::HiddenRoomVoid, void_est.rms_residual_e, chi2_void, bic_void),
         (pos_class, pos_est.rms_residual_e, chi2_pos, bic_pos),
     ];
@@ -688,6 +735,7 @@ pub fn classify_2d_survey(stations: &[TensorStation], noise_sigma_e: f64) -> Mul
         glrt_vs_null: (chi2_0 - best.chi2).max(0.0),
         scores,
         best_tunnel: tunnel,
+        best_finite_tunnel: fin_tun,
         best_void: void_est,
         best_positive: pos_est,
     }

@@ -14,7 +14,8 @@ use grad_core::materials::HOST_ROCK_DENSITY;
 use grad_core::triaxial::{ChamberTriad, analyze_tensor_operator, build_observation_matrix};
 use grad_core::variant::GradiometerVariant;
 
-use crate::clutter::tunnel_crlb;
+use crate::clutter::{cube_corner_weight_matrix, tunnel_crlb, tunnel_crlb_weighted};
+use crate::detection::cube_corner_matched_signal_e;
 use crate::inversion::TensorStation;
 use crate::scene::SecurityScene;
 
@@ -108,6 +109,7 @@ pub fn plan_corridor_survey(
     let scene = SecurityScene::smuggling_tunnel(spec.target_depth_m, spec.target_radius_m);
     let lam = -std::f64::consts::PI * spec.target_radius_m.powi(2) * HOST_ROCK_DENSITY;
     let cube_gain = cube_corner_gzz_noise_gain();
+    let cube_w = cube_corner_weight_matrix();
 
     // Search over practical station spacings (0.25..0.50 * depth) and dwell times (5..300 s)
     let spacings = [
@@ -125,7 +127,8 @@ pub fn plan_corridor_survey(
         let worst_gamma = scene
             .target_pull_at_m(&Point3::new(0.5 * dx, 0.0, 0.0))
             .eotvos();
-        let worst_sig_e = variant.channel().signal_e(&worst_gamma);
+        let worst_sig_std = variant.channel().signal_e(&worst_gamma);
+        let worst_sig_cube = cube_corner_matched_signal_e(&worst_gamma);
 
         // Local 9-station window centered on tunnel for Fisher/CRLB depth uncertainty
         let local_stations: Vec<TensorStation> = (-4..=4)
@@ -138,6 +141,7 @@ pub fn plan_corridor_survey(
         for &dwell in &dwells {
             let sc = variant.evaluate(env, dwell, 600);
             let channel_noise_e = sc.noise.total_e;
+            let is_cube_corner = sc.triaxial.is_some() || variant.id() == "rag_ftg";
             let tensor_noise_gain = if let Some(tr) = sc.triaxial {
                 tr.gzz_noise_gain
             } else if variant.id() == "rag_ftg" {
@@ -146,12 +150,31 @@ pub fn plan_corridor_survey(
                 1.0
             };
             let noise_e = channel_noise_e * tensor_noise_gain;
-            let snr = if noise_e > 0.0 {
-                worst_sig_e / noise_e
+            // Diamond D11: Exact 6-channel matched-filter SNR `‖H g‖₂ / σ_ch` & GLS `H^T H` CRLB!
+            let snr = if is_cube_corner {
+                if channel_noise_e > 0.0 {
+                    worst_sig_cube / channel_noise_e
+                } else {
+                    f64::INFINITY
+                }
+            } else if noise_e > 0.0 {
+                worst_sig_std / noise_e
             } else {
                 f64::INFINITY
             };
-            let crlb = tunnel_crlb(&local_stations, 0.0, spec.target_depth_m, lam, noise_e, true);
+            let crlb = if is_cube_corner {
+                tunnel_crlb_weighted(
+                    &local_stations,
+                    0.0,
+                    spec.target_depth_m,
+                    lam,
+                    &cube_w,
+                    channel_noise_e,
+                    true,
+                )
+            } else {
+                tunnel_crlb(&local_stations, 0.0, spec.target_depth_m, lam, noise_e, true)
+            };
             let feasible = snr >= spec.min_snr && crlb.sigma_depth_m <= spec.max_depth_sigma_m;
             let total_min = (n_stations as f64 * (dwell + spec.move_overhead_s)) / 60.0;
 

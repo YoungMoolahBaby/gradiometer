@@ -133,6 +133,17 @@ pub fn optimize_crossed_bar(
                 + (constraints.min_safety_factor - tr.edgewise_safety_factor).max(0.0) * 1e5
                 + (tr.edgewise_sag_mm - 0.15).max(0.0) * 1e6;
         }
+        // Diamond D11: Enforce D9 passive NEG UHV vacuum lifetime & D2 magnetic spoof guards!
+        if let Some(vl) = sc.vacuum_lifetime
+            && !vl.vacuum_sustained
+        {
+            return 3e5 + (1.0 - vl.neg_lifetime_years).max(0.0) * 1e4;
+        }
+        if let Some(mg) = sc.magnetics
+            && mg.vehicle_mag_spoof_e > 0.01
+        {
+            return 2e5 + (mg.vehicle_mag_spoof_e - 0.01) * 1e5;
+        }
         if let Some(sv) = sc.servo
             && !sv.hardware_feasible
         {

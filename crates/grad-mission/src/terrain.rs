@@ -18,13 +18,14 @@ use nalgebra::{DMatrix, DVector, Point3, Unit, UnitQuaternion, Vector3};
 use serde::{Deserialize, Serialize};
 
 use grad_core::exact;
-use grad_core::gravity::{Lumps, Pull};
+use grad_core::gravity::{Lumps, Pull, point_mass};
 use grad_core::materials::HOST_ROCK_DENSITY;
 use grad_core::tolerance::Rng;
 
 use crate::inversion::TensorStation;
 use crate::multihyp::{
-    ArbitraryTunnelEstimate, MultiHypClass, classify_2d_survey, invert_arbitrary_tunnel,
+    ArbitraryTunnelEstimate, CompactVarProEstimate, HypothesisScore, MultiHypClass,
+    classify_2d_survey, invert_arbitrary_tunnel,
 };
 use crate::scene::{Anomaly, SecurityScene};
 
@@ -312,6 +313,35 @@ impl TerrainModel {
             .iter()
             .map(|&p| self.pull_at_m(&Point3::from(p)).independent_e())
             .collect()
+    }
+
+    /// Separate 3D terrain templates by material uncertainty group (Diamond D11):
+    /// returns `(soil_templates_e, fixed_structure_e)` where earthen features (`SlopingBerm`,
+    /// `DrainageDitch`) have uncertain moisture/compaction bulk density (`±20%`, marginalized via
+    /// VarPro) while engineered concrete structures (`RetainingWall`, `CustomSolid`) have tightly
+    /// known density (`2400 kg/m³`) and are deterministically subtracted!
+    #[must_use]
+    pub fn station_tensors_by_material(
+        &self,
+        positions_m: &[[f64; 3]],
+    ) -> (Vec<[f64; 5]>, Vec<[f64; 5]>) {
+        let mut soil = vec![[0.0; 5]; positions_m.len()];
+        let mut fixed = vec![[0.0; 5]; positions_m.len()];
+        for (feat, lump) in self.features.iter().zip(self.lumps.iter()) {
+            let is_soil = matches!(
+                feat,
+                TerrainFeature::SlopingBerm { .. } | TerrainFeature::DrainageDitch { .. }
+            );
+            for (i, &pos) in positions_m.iter().enumerate() {
+                let p_mm = Point3::new(pos[0] * 1e3, pos[1] * 1e3, pos[2] * 1e3);
+                let ind = lump.pull(&p_mm).independent_e();
+                let dst = if is_soil { &mut soil[i] } else { &mut fixed[i] };
+                for k in 0..5 {
+                    dst[k] += ind[k];
+                }
+            }
+        }
+        (soil, fixed)
     }
 
     /// Compute peak tensor Frobenius norm and max spatial peak-to-peak variation across the grid
@@ -633,6 +663,270 @@ pub fn invert_tunnel_with_terrain_cal(
             iterations: iters,
         },
         estimated_terrain_scale: rho_s,
+    }
+}
+
+/// Compact 3D anomaly inversion with **simultaneous soil bulk-density calibration** (`mass`,
+/// `ρ_soil`, and `B_0` solved analytically via centered 2×2 Variable Projection).
+fn invert_compact_with_terrain_cal(
+    stations: &[TensorStation],
+    soil_templates_e: &[[f64; 5]],
+    z_bounds_m: (f64, f64),
+    void_only: bool,
+) -> (CompactVarProEstimate, f64) {
+    let n = stations.len();
+    let (z_lo, z_hi) = z_bounds_m;
+    let unit_pt = |x: f64, y: f64, z: f64, st_m: [f64; 3]| -> [f64; 5] {
+        point_mass(
+            &Point3::new(x * 1e3, y * 1e3, z * 1e3),
+            1.0,
+            &Point3::new(st_m[0] * 1e3, st_m[1] * 1e3, st_m[2] * 1e3),
+        )
+        .independent_e()
+    };
+    let eval_pt = |x: f64, y: f64, z: f64| {
+        let u: Vec<[f64; 5]> = stations
+            .iter()
+            .map(|st| unit_pt(x, y, z, st.position_m))
+            .collect();
+        let (mut amp, mut rho_s, bg_raw, _) =
+            solve_varpro_lambda_terrain(stations, &u, soil_templates_e, void_only);
+        if !void_only && amp < 0.0 {
+            amp = 0.0;
+            let (s_net, _, _) = estimate_terrain_scale_nettleton(stations, soil_templates_e);
+            rho_s = s_net.clamp(0.2, 3.0);
+        }
+        let mut bg = bg_raw;
+        if !void_only && amp == 0.0 {
+            let nf = n as f64;
+            bg = [0.0; 5];
+            for i in 0..n {
+                for k in 0..5 {
+                    bg[k] += (stations[i].measured_e[k] - rho_s * soil_templates_e[i][k]) / nf;
+                }
+            }
+        }
+        let mut r = DVector::zeros(n * 5);
+        for i in 0..n {
+            for k in 0..5 {
+                r[i * 5 + k] = (amp * u[i][k] + rho_s * soil_templates_e[i][k] + bg[k])
+                    - stations[i].measured_e[k];
+            }
+        }
+        (amp, rho_s, bg, r)
+    };
+
+    let xs = [-3.5, 0.0, 3.5];
+    let ys = [-3.5, 0.0, 3.5];
+    let zs = [z_lo + 0.25 * (z_hi - z_lo), z_lo + 0.65 * (z_hi - z_lo)];
+    let mut best_p = [0.0, 0.0, zs[0]];
+    let mut best_ssr = f64::INFINITY;
+    for &x in &xs {
+        for &y in &ys {
+            for &z in &zs {
+                if stations.iter().any(|st| {
+                    let dx = x - st.position_m[0];
+                    let dy = y - st.position_m[1];
+                    let dz = z - st.position_m[2];
+                    dx * dx + dy * dy + dz * dz < 0.81
+                }) {
+                    continue;
+                }
+                let (_, _, _, r) = eval_pt(x, y, z);
+                let ssr = r.norm_squared();
+                if ssr < best_ssr {
+                    best_ssr = ssr;
+                    best_p = [x, y, z];
+                }
+            }
+        }
+    }
+
+    let mut p = best_p;
+    let mut mu = 1e-2_f64;
+    let mut iters = 0usize;
+    let (_, _, _, mut r_cur) = eval_pt(p[0], p[1], p[2]);
+    let mut ssr_cur = r_cur.norm_squared();
+    for it in 0..60 {
+        iters = it + 1;
+        let mut jac = DMatrix::zeros(n * 5, 3);
+        for j in 0..3 {
+            let mut pp = p;
+            pp[j] += 1e-3;
+            let (_, _, _, rp) = eval_pt(pp[0], pp[1], pp[2]);
+            jac.set_column(j, &((&rp - &r_cur) / 1e-3));
+        }
+        let jtj = jac.transpose() * &jac;
+        let jtr = jac.transpose() * &r_cur;
+        let mut lhs = jtj.clone();
+        for j in 0..3 {
+            lhs[(j, j)] += mu * jtj[(j, j)].max(1e-6);
+        }
+        let Some(step) = lhs.lu().solve(&(-jtr)) else {
+            mu *= 10.0;
+            continue;
+        };
+        let mut cand = [p[0] + step[0], p[1] + step[1], (p[2] + step[2]).clamp(z_lo, z_hi)];
+        cand[0] = cand[0].clamp(-12.0, 12.0);
+        cand[1] = cand[1].clamp(-12.0, 12.0);
+        if stations.iter().any(|st| {
+            let dx = cand[0] - st.position_m[0];
+            let dy = cand[1] - st.position_m[1];
+            let dz = cand[2] - st.position_m[2];
+            dx * dx + dy * dy + dz * dz < 0.64
+        }) {
+            mu *= 5.0;
+            continue;
+        }
+        let (_, _, _, rc) = eval_pt(cand[0], cand[1], cand[2]);
+        let ssr_c = rc.norm_squared();
+        if ssr_c < ssr_cur {
+            let rel = (ssr_cur - ssr_c) / ssr_cur.max(1e-18);
+            p = cand;
+            r_cur = rc;
+            ssr_cur = ssr_c;
+            mu = (mu * 0.3).max(1e-8);
+            if rel < 1e-11 && step.norm() < 1e-6 {
+                break;
+            }
+        } else {
+            mu = (mu * 5.0).min(1e6);
+        }
+    }
+    let (mass, rho_s, bg, rf) = eval_pt(p[0], p[1], p[2]);
+    let rms = (rf.norm_squared() / (5 * n) as f64).sqrt();
+    (
+        CompactVarProEstimate {
+            x_m: p[0],
+            y_m: p[1],
+            z_m: p[2],
+            mass_kg: mass,
+            background_e: bg,
+            rms_residual_e: rms,
+            iterations: iters,
+        },
+        rho_s,
+    )
+}
+
+/// Complete terrain-marginalized multi-hypothesis classification output (Diamond D11).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerrainAwareMultiHypResult {
+    pub winner: MultiHypClass,
+    pub winner_posterior: f64,
+    /// Soil bulk-density scale multiplier estimated under the winning hypothesis (`1.0` = nominal).
+    pub winning_soil_scale: f64,
+    pub glrt_vs_null: f64,
+    pub scores: Vec<HypothesisScore>,
+    pub best_tunnel: JointTerrainTunnelEstimate,
+}
+
+/// Terrain-marginalized 5-way BIC/GLRT classifier (Diamond D11): deterministically subtracts
+/// known-density fixed structures (`fixed_structure_e`, e.g. concrete wall) and analytically
+/// VarPro-marginalizes uncertain earthen soil bulk density (`ρ_soil` on `soil_templates_e`, e.g.
+/// berm + ditch) alongside `B_0` across EVERY hypothesis! Prevents false alarms on clear ground
+/// even when soil moisture shifts bulk density by `±20%`.
+#[must_use]
+pub fn classify_2d_survey_with_terrain(
+    raw_stations: &[TensorStation],
+    soil_templates_e: &[[f64; 5]],
+    fixed_structure_e: &[[f64; 5]],
+    noise_sigma_e: f64,
+) -> TerrainAwareMultiHypResult {
+    let stations = subtract_terrain(raw_stations, fixed_structure_e, 1.0);
+    let m_obs = (stations.len() * 5) as f64;
+    let sig2 = (noise_sigma_e.max(1e-4)).powi(2);
+    let ln_n = m_obs.ln();
+
+    // H0: Background + unknown soil density ρ_soil only (k = 5 + 1 = 6)
+    let (rho_0, rms_0, _) = estimate_terrain_scale_nettleton(&stations, soil_templates_e);
+    let chi2_0 = (rms_0 * rms_0 * m_obs) / sig2;
+    let bic_0 = chi2_0 + 6.0 * ln_n;
+
+    // H1: Shallow utility pipe + unknown ρ_soil (k = 9 + 1 = 10)
+    let pipe = invert_tunnel_with_terrain_cal(&stations, soil_templates_e, (0.6, 2.4), false);
+    let pipe_valid = pipe.tunnel.implied_radius_m <= 0.55;
+    let chi2_pipe = if pipe_valid {
+        (pipe.tunnel.rms_residual_e.powi(2) * m_obs) / sig2
+    } else {
+        chi2_0 + 1e6
+    };
+    let bic_pipe = chi2_pipe + 10.0 * ln_n;
+
+    // H2: Deep dipping smuggling tunnel + unknown ρ_soil (k = 10 + 1 = 11)
+    let tun = invert_tunnel_with_terrain_cal(&stations, soil_templates_e, (2.5, 25.0), true);
+    let chi2_tun = (tun.tunnel.rms_residual_e.powi(2) * m_obs) / sig2;
+    let bic_tun = chi2_tun + 11.0 * ln_n;
+
+    // H3: Compact hidden room void + unknown ρ_soil (k = 9 + 1 = 10)
+    let (void_est, rho_void) =
+        invert_compact_with_terrain_cal(&stations, soil_templates_e, (-25.0, -1.5), true);
+    let chi2_void = (void_est.rms_residual_e.powi(2) * m_obs) / sig2;
+    let bic_void = chi2_void + 10.0 * ln_n;
+
+    // H4: Buried high-Z contraband / surface clutter + unknown ρ_soil (k = 9 + 1 = 10)
+    let (pos_est, rho_pos) =
+        invert_compact_with_terrain_cal(&stations, soil_templates_e, (-15.0, 3.5), false);
+    let pos_class = if pos_est.z_m < -0.5 {
+        MultiHypClass::BuriedHighZContraband
+    } else {
+        MultiHypClass::SurfaceClutter
+    };
+    let chi2_pos = (pos_est.rms_residual_e.powi(2) * m_obs) / sig2;
+    let bic_pos = chi2_pos + 10.0 * ln_n;
+
+    let raw = [
+        (MultiHypClass::BackgroundOnly, rms_0, chi2_0, bic_0, rho_0),
+        (
+            MultiHypClass::ShallowUtilityPipe,
+            pipe.tunnel.rms_residual_e,
+            chi2_pipe,
+            bic_pipe,
+            pipe.estimated_terrain_scale,
+        ),
+        (
+            MultiHypClass::DeepSmugglingTunnel,
+            tun.tunnel.rms_residual_e,
+            chi2_tun,
+            bic_tun,
+            tun.estimated_terrain_scale,
+        ),
+        (MultiHypClass::HiddenRoomVoid, void_est.rms_residual_e, chi2_void, bic_void, rho_void),
+        (pos_class, pos_est.rms_residual_e, chi2_pos, bic_pos, rho_pos),
+    ];
+
+    let min_bic = raw.iter().map(|x| x.3).fold(f64::INFINITY, f64::min);
+    let weights: Vec<f64> = raw
+        .iter()
+        .map(|x| (-0.5 * (x.3 - min_bic).clamp(0.0, 700.0)).exp())
+        .collect();
+    let w_sum: f64 = weights.iter().sum::<f64>().max(1e-30);
+
+    let scores: Vec<HypothesisScore> = raw
+        .iter()
+        .zip(weights.iter())
+        .map(|(&(class, rms_e, chi2, bic, _), &w)| HypothesisScore {
+            class,
+            rms_e,
+            chi2,
+            bic,
+            posterior_prob: w / w_sum,
+        })
+        .collect();
+
+    let (best_idx, best_score) = scores
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.posterior_prob.total_cmp(&b.1.posterior_prob))
+        .unwrap();
+
+    TerrainAwareMultiHypResult {
+        winner: best_score.class,
+        winner_posterior: best_score.posterior_prob,
+        winning_soil_scale: raw[best_idx].4,
+        glrt_vs_null: (chi2_0 - best_score.chi2).max(0.0),
+        scores,
+        best_tunnel: tun,
     }
 }
 

@@ -8,4 +8,5 @@ pub mod multihyp;
 pub mod optimizer;
 pub mod planner;
 pub mod scene;
+pub mod survey_qa;
 pub mod terrain;
