@@ -233,6 +233,8 @@ impl GradiometerVariant for ColdAtomQuantum {
             magnetics: None,
             thermal: None,
             optics: None,
+            shock: None,
+            system_power_w: Some(450.0), // portable cold-atom laser/AOM/vacuum/coil controller rack
             noise,
             warnings,
         }

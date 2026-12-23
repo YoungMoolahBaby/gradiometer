@@ -188,6 +188,36 @@ pub const CU_BE: Material = Material {
     source: "Materion Alloy 25 (C17200) datasheet",
 };
 
+/// Annealed Mu-Metal (HyMu-80 / ASTM A753 Alloy 4, ~80% Ni-Fe-Mo) — high-μ magnetic shielding.
+pub const MU_METAL: Material = Material {
+    name: "Mu-Metal (HyMu-80)",
+    density: 8740.0,
+    youngs_modulus: 200.0e9,
+    poisson: 0.29,
+    design_stress: 150e6, // dead-soft after hydrogen anneal; mount on Al/Ti support liner
+    cte: 12.6e-6,
+    tc_modulus: -3.0e-4,
+    loss_angle: 1e-3,
+    specific_heat: 494.0,
+    thermal_cond: 33.0,
+    source: "Carpenter HyMu-80 / ASTM A753 Alloy 4 datasheet",
+};
+
+/// PEEK (Victrex 450G) — ultra-low-outgassing vacuum-compatible polymer for caging stops & standoffs.
+pub const PEEK: Material = Material {
+    name: "PEEK (Victrex 450G)",
+    density: 1320.0,
+    youngs_modulus: 3.6e9,
+    poisson: 0.40,
+    design_stress: 65e6,
+    cte: 47.0e-6,
+    tc_modulus: -2.0e-3,
+    loss_angle: 5e-3,
+    specific_heat: 1340.0,
+    thermal_cond: 0.25,
+    source: "Victrex PEEK 450G datasheet (NASA ASTM E595 low-outgassing vacuum grade)",
+};
+
 /// Standard host rock density used in the study, kg/m³.
 pub const HOST_ROCK_DENSITY: f64 = 2500.0;
 /// Reinforced concrete density, kg/m³.

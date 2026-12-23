@@ -25,18 +25,22 @@ pub struct DesignConstraints {
     /// Minimum fabricable fused-silica ribbon thickness, mm.
     pub min_ribbon_thickness_mm: f64,
     pub max_ribbon_height_mm: f64,
+    /// Minimum 30g caged transport-shock safety factor on fused-silica ribbon root (Diamond D6).
+    pub min_caged_shock_sf: f64,
 }
 
 impl DesignConstraints {
-    /// Realistic field-portable tripod head constraints (fits in a 350 mm pelican-case head, <= 12 kg).
+    /// Realistic field-portable tripod head constraints (true all-up 3-axis SWaP mass <= 18 kg
+    /// including dual Mu-Metal shields, caging clamps, triaxial frame & electronics + 30g caged shock).
     pub const PORTABLE_HIGH_TIER: Self = Self {
         max_bar_length_m: 0.30,
-        max_total_head_mass_kg: 12.0,
+        max_total_head_mass_kg: 18.0,
         min_safety_factor: 3.0,
         min_f0_hz: 0.30,
         min_mode_separation: 5.0,
         min_ribbon_thickness_mm: 0.050, // 50 µm fused silica ribbon
         max_ribbon_height_mm: 40.0,
+        min_caged_shock_sf: 2.0,
     };
 }
 
@@ -114,6 +118,13 @@ pub fn optimize_crossed_bar(
         let total_mass = sc.active_mass_kg + sc.housing_mass_kg;
         if total_mass > constraints.max_total_head_mass_kg {
             return 1e6 + (total_mass - constraints.max_total_head_mass_kg) * 1e5;
+        }
+        if let Some(sh) = sc.shock
+            && (!sh.shock_safe || sh.caged_safety_factor < constraints.min_caged_shock_sf)
+        {
+            return 5e5
+                + (constraints.min_caged_shock_sf - sh.caged_safety_factor).max(0.0) * 1e5
+                + (10.0 - sh.vacuum_buckling_sf).max(0.0) * 1e3;
         }
         if let Some(sv) = sc.servo
             && !sv.hardware_feasible

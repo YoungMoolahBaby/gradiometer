@@ -217,6 +217,8 @@ impl GradiometerVariant for SuperconductingSgg {
             magnetics: None,
             thermal: None,
             optics: None,
+            shock: None,
+            system_power_w: Some(1200.0), // 4.2 K pulse-tube cryocooler compressor + SQUID readout
             noise,
             warnings: vec!["cryogenic 4.2 K He / pulse-tube (~65 kg, ~1 kW, non-backpackable)".into()],
         }

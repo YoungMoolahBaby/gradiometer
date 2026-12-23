@@ -18,11 +18,12 @@ use grad_core::environment::Environment;
 use grad_core::flexure::{RibbonSpec, SixDofModalReport, SuspensionTopology, analyze_ribbon_6dof};
 use grad_core::gravity::{EOTVOS, G0, MM};
 use grad_core::magnetics::{MagneticShieldSpec, MagneticsReport, analyze_crossed_bar_magnetics};
-use grad_core::materials::{FUSED_SILICA, INVAR_36, Material, TUNGSTEN};
+use grad_core::materials::{AL_6061, FUSED_SILICA, INVAR_36, MU_METAL, Material, TUNGSTEN};
 use grad_core::noise::{DampingModel, ReadoutModel, boxcar_rms, torsional_thermal_torque_asd};
 use grad_core::optics::{OpticalReadoutSpec, OpticsReport, analyze_crossed_bar_optics};
 use grad_core::self_gravity::analyze_housing;
 use grad_core::servo::{ElectrostaticActuatorSpec, analyze_crossed_bar_servo};
+use grad_core::shock::{CagingSpec, ShockAndCagingReport, analyze_shock_and_caging};
 use grad_core::thermal::{ThermalEnclosureSpec, ThermalReport, analyze_crossed_bar_thermal};
 use grad_core::tolerance::{FabricationGrade, Rng, ToleranceStats};
 use grad_core::variant::{GradiometerVariant, NoiseBudget, Scorecard, TensorChannel};
@@ -66,6 +67,10 @@ pub struct CrossedBarTorsion {
     pub optical_readout: OpticalReadoutSpec,
     /// Multi-shell radiative + conductive thermal enclosure specification (Diamond D5).
     pub thermal_enclosure: ThermalEnclosureSpec,
+    /// Invar-36 vacuum chamber wall thickness, mm (2.5 mm portable = >100x buckling SF; 4.0 mm portal).
+    pub chamber_wall_mm: f64,
+    /// 30g transport shock & 3-point kinematic caging clamp specification (Diamond D6).
+    pub caging: CagingSpec,
     pub voxel_mm: f64,
 }
 
@@ -99,6 +104,8 @@ impl CrossedBarTorsion {
             magnetic_shield: MagneticShieldSpec::DUAL_MUMETAL_DEGAUSSED,
             optical_readout: OpticalReadoutSpec::COMPACT_HOMODYNE_1550NM,
             thermal_enclosure: ThermalEnclosureSpec::FIELD_PORTABLE_VACUUM_GOLD,
+            chamber_wall_mm: 2.5,
+            caging: CagingSpec::MIL_30G_KINEMATIC_PEEK,
             voxel_mm: 4.0,
         }
     }
@@ -132,6 +139,8 @@ impl CrossedBarTorsion {
             magnetic_shield: MagneticShieldSpec::DUAL_MUMETAL_DEGAUSSED,
             optical_readout: OpticalReadoutSpec::COMPACT_HOMODYNE_1550NM,
             thermal_enclosure: ThermalEnclosureSpec::ACTIVE_OVENIZED_PORTAL,
+            chamber_wall_mm: 4.0,
+            caging: CagingSpec::MIL_30G_KINEMATIC_PEEK,
             voxel_mm: 6.0,
         }
     }
@@ -246,12 +255,31 @@ impl CrossedBarTorsion {
         )
     }
 
+    /// Vacuum chamber inner radius (1:1 cylinder), mm.
+    #[must_use]
+    pub fn chamber_inner_radius_mm(&self) -> f64 {
+        self.bar_length_m * 500.0 + self.bob_radius_mm() + 18.0
+    }
+
+    /// Magnetic shield spec with shell radii synced to this design's parametric chamber outer radius.
+    #[must_use]
+    pub fn effective_magnetic_shield(&self) -> MagneticShieldSpec {
+        let mut s = self.magnetic_shield;
+        if s.layers > 0 {
+            let r_out = self.chamber_inner_radius_mm() + self.chamber_wall_mm;
+            s.r1_mm = r_out + 6.0;
+            s.r2_mm = r_out + 16.0;
+        }
+        s
+    }
+
     /// Full Diamond D2 electromagnetic analysis against a passing 1,800 kg steel SUV (`500 A·m²` @ `3 m`).
     #[must_use]
     pub fn magnetics_report(&self) -> MagneticsReport {
         let modal = self.modal_6dof();
+        let shield = self.effective_magnetic_shield();
         analyze_crossed_bar_magnetics(
-            &self.magnetic_shield,
+            &shield,
             self.bar_length_m,
             self.bob_radius_mm(),
             self.bar_inertia_zz(),
@@ -260,6 +288,62 @@ impl CrossedBarTorsion {
             500.0,
             3.0,
         )
+    }
+
+    /// Full Diamond D6 30g transport shock, caging clamp & vacuum-vessel buckling report.
+    #[must_use]
+    pub fn shock_report(&self) -> ShockAndCagingReport {
+        let preload_n = match self.topology {
+            SuspensionTopology::TautBand { preload_n, .. } => preload_n,
+            SuspensionTopology::TopHanging { .. } => self.bar_mass_kg() * G0,
+        };
+        analyze_shock_and_caging(
+            &self.caging,
+            &self.flexure_material,
+            &self.housing_material,
+            self.bar_mass_kg(),
+            preload_n,
+            self.ribbon_height_mm,
+            self.ribbon_width_mm,
+            self.ribbon_thickness_mm,
+            self.actuator.gap_mm,
+            self.chamber_inner_radius_mm() + self.chamber_wall_mm,
+            self.chamber_wall_mm,
+        )
+    }
+
+    /// Full-system auxiliary hardware mass (Diamond D6 SWaP closure) beyond the bare cylinder shells:
+    /// flanges/ports, electrode yokes, D2 dual laminated Mu-Metal+Al shields, PEEK caging clamps,
+    /// Al-6061 triaxial carrier frame, and compact laser/FPGA/HV servo electronics (`0.75 kg`), kg.
+    #[must_use]
+    pub fn auxiliary_swap_mass_kg(&self, bare_single_chamber_kg: f64) -> f64 {
+        let pairs = if self.full_tensor_3axis { 3.0 } else { 1.0 };
+        let shield = self.effective_magnetic_shield();
+        // Flanges & viewport bosses (~18% of bare Invar chamber shell)
+        let flanges_kg = pairs * 0.18 * bare_single_chamber_kg;
+        // 4 electrode yokes per axis (~33 g each)
+        let yokes_kg = pairs * 4.0 * 0.033;
+        // Dual concentric laminated shields (1 mm Mu-Metal + 1 mm Al support liner per shell)
+        let rho_lam = 0.5 * (MU_METAL.density + AL_6061.density);
+        let t_lam = (shield.thickness_mm + 1.0) * MM;
+        let shields_kg = if shield.layers >= 2 {
+            let r1 = shield.r1_mm * MM;
+            let r2 = shield.r2_mm * MM;
+            let a1 = 6.0 * PI * r1 * r1;
+            let a2 = 6.0 * PI * r2 * r2;
+            pairs * rho_lam * t_lam * (a1 + a2)
+        } else if shield.layers == 1 {
+            let r1 = shield.r1_mm * MM;
+            pairs * rho_lam * t_lam * (6.0 * PI * r1 * r1)
+        } else {
+            0.0
+        };
+        // Kinematic PEEK caging clamp rings (~0.04 kg/axis) + Al-6061 triaxial carrier frame
+        let caging_kg = pairs * 0.04;
+        let frame_kg = if self.full_tensor_3axis { 0.95 } else { 0.35 };
+        // Compact 1550 nm fiber laser + FPGA/24-bit ADC + HV servo board
+        let electronics_kg = 0.75;
+        flanges_kg + yokes_kg + shields_kg + caging_kg + frame_kg + electronics_kg
     }
 
     /// Full Diamond D5 first-principles optical homodyne/FP readout & RP back-action report.
@@ -285,13 +369,13 @@ impl CrossedBarTorsion {
         chamber_mass_kg: f64,
         absorbed_laser_power_w: f64,
     ) -> ThermalReport {
-        let r_in_mm = self.bar_length_m * 500.0 + self.bob_radius_mm() + 18.0;
+        let r_in_mm = self.chamber_inner_radius_mm();
         analyze_crossed_bar_thermal(
             &self.thermal_enclosure,
             env,
             dwell_s,
-            r_in_mm + 4.0,
-            4.0,
+            r_in_mm + self.chamber_wall_mm,
+            self.chamber_wall_mm,
             chamber_mass_kg,
             &self.housing_material,
             &self.flexure_material,
@@ -321,10 +405,10 @@ impl CrossedBarTorsion {
     /// Symmetric Invar-36 cylindrical enclosure around the crossed-bar pair (mm).
     #[must_use]
     pub fn housing_solid(&self) -> Solid {
-        let r_in = self.bar_length_m * 500.0 + self.bob_radius_mm() + 18.0;
+        let r_in = self.chamber_inner_radius_mm();
         // 1:1 diameter-to-height ratio strongly cancels internal static self-gravity!
         let h_in = r_in;
-        let wall = 4.0;
+        let wall = self.chamber_wall_mm;
         Solid::cylinder(r_in + wall, h_in + wall).subtract(Solid::cylinder(r_in, h_in))
     }
 
@@ -547,6 +631,15 @@ impl GradiometerVariant for CrossedBarTorsion {
             ));
         }
 
+        let shock = self.shock_report();
+        let system_power_w = 8.5 + thermal.active_power_w; // 8.5 W 1550nm laser + FPGA/HV servo + optional TEC
+        if !shock.shock_safe {
+            warnings.push(format!(
+                "shock/caging margin low (caged SF={:.2}, stroke={:.3}mm, buckSF={:.1})",
+                shock.caged_safety_factor, shock.caged_stroke_mm, shock.vacuum_buckling_sf
+            ));
+        }
+
         Scorecard {
             variant_id: self.id.to_string(),
             variant_name: self.name.to_string(),
@@ -557,7 +650,7 @@ impl GradiometerVariant for CrossedBarTorsion {
             q_factor: q,
             baseline_m: self.bar_length_m,
             active_mass_kg: pairs * 2.0 * self.bar_mass_kg(),
-            housing_mass_kg: pairs * sg.housing_mass_kg,
+            housing_mass_kg: pairs * sg.housing_mass_kg + self.auxiliary_swap_mass_kg(sg.housing_mass_kg),
             static_sag_mm: sag_mm,
             stress_safety_factor: sf,
             disp_10e_m,
@@ -571,6 +664,8 @@ impl GradiometerVariant for CrossedBarTorsion {
             magnetics: Some(mag),
             thermal: Some(thermal),
             optics: Some(optics),
+            shock: Some(shock),
+            system_power_w: Some(system_power_w),
             noise,
             warnings,
         }

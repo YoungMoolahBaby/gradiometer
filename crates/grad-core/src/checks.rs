@@ -13,7 +13,10 @@ use crate::dissipation::{
 };
 use crate::environment::Environment;
 use crate::exact;
-use crate::fem::{mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem};
+use crate::fem::{
+    mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem,
+    validate_root_stress_with_tet10_fem,
+};
 use crate::flexure::{
     RibbonSpec, SuspensionTopology, analyze_ribbon_6dof, tensioned_beam_stiffness_2x2,
     vlasov_warping_factor,
@@ -28,6 +31,10 @@ use crate::optics::{HBAR, OpticalReadoutSpec, OpticsTopology, analyze_crossed_ba
 use crate::seismic::{nhnm_asd, nhnm_db, nlnm_asd, nlnm_db};
 use crate::self_gravity::{analyze_lumps, scale_lumps_constant_mass};
 use crate::servo::{ElectrostaticActuatorSpec, analyze_crossed_bar_servo};
+use crate::shock::{
+    CagingSpec, analyze_shock_and_caging, fillet_stress_concentration_kt,
+    tensioned_ribbon_root_moments, vacuum_chamber_buckling,
+};
 use crate::thermal::{
     STEFAN_BOLTZMANN, ThermalEnclosureSpec, analyze_crossed_bar_thermal,
     cylindrical_gradient_attenuation, grey_body_effective_emissivity, radiative_conductance_w_k,
@@ -1101,10 +1108,90 @@ fn optics_and_thermal_enclosure() -> Vec<Check> {
     ]
 }
 
+fn shock_caging_and_root_fem() -> Vec<Check> {
+    // 1. Exact tensioned-ribbon root bending moment limits:
+    //    - T -> 0: M0(F) = F h / 2, M0(δ) = 6 E I δ / h² (Euler-Bernoulli guided beam)
+    //    - High T (h >> λ_b): M0(F) = F λ_b (LIGO bending boundary layer)
+    let h: f64 = 0.030;
+    let w: f64 = 0.003;
+    let t: f64 = 8.0e-5;
+    let ei = FUSED_SILICA.youngs_modulus * (w * t.powi(3) / 12.0);
+    let (_, mf_lo, md_lo) = tensioned_ribbon_root_moments(&FUSED_SILICA, h, w, t, 1e-12, 2.0, 1e-4);
+    let lo_err = (mf_lo / (0.5 * 2.0 * h) - 1.0)
+        .abs()
+        .max((md_lo / (6.0 * ei * 1e-4 / (h * h)) - 1.0).abs());
+    let (lam_hi, mf_hi, _) = tensioned_ribbon_root_moments(&FUSED_SILICA, h, w, t, 50.0, 2.0, 1e-4);
+    let hi_err = (mf_hi / (2.0 * lam_hi) - 1.0).abs();
+
+    // 2. Peterson fillet K_t monotonicity + Roark vacuum buckling t^2.5 scaling
+    let kt_ok: f64 = if fillet_stress_concentration_kt(0.5) > fillet_stress_concentration_kt(5.0)
+        && fillet_stress_concentration_kt(5.0) > 1.0
+        && (fillet_stress_concentration_kt(1e6) - 1.0).abs() < 1e-3
+    {
+        0.0
+    } else {
+        1.0
+    };
+    let (pcr1, _) = vacuum_chamber_buckling(&INVAR_36, 0.072, 0.144, 0.0025);
+    let (pcr2, _) = vacuum_chamber_buckling(&INVAR_36, 0.072, 0.144, 0.0050);
+    let buck_scale_err = (pcr2 / (pcr1 * 2.0_f64.powf(2.5)) - 1.0).abs();
+
+    // 3. 30g transit shock: uncaged fails catastrophically (SF < 0.05), PEEK caging survives (SF >= 2)
+    let sh = analyze_shock_and_caging(
+        &CagingSpec::MIL_30G_KINEMATIC_PEEK,
+        &FUSED_SILICA,
+        &INVAR_36,
+        0.165,
+        3.5,
+        35.0,
+        3.0,
+        0.080,
+        0.85,
+        72.0,
+        2.5,
+    );
+    let caging_ok = if sh.uncaged_safety_factor < 0.05
+        && sh.caged_safety_factor >= 2.0
+        && sh.clears_electrodes
+        && sh.vacuum_buckling_sf > 100.0
+        && sh.shock_safe
+    {
+        0.0
+    } else {
+        1.0
+    };
+
+    // 4. CortenForge 3D quadratic Tet10 FEM clamped-root bending stress vs exact 6 F L / (w t²)
+    let root_fem = validate_root_stress_with_tet10_fem(10.0, 2.5, 0.5, &FUSED_SILICA);
+
+    vec![
+        Check {
+            what: "Diamond D6 shock: tensioned-ribbon root moment T->0 & high-T limits",
+            off: lo_err.max(hi_err),
+            limit: 1e-4,
+        },
+        Check {
+            what: "Diamond D6 shock: Peterson fillet Kt & Roark buckling t^2.5 scaling",
+            off: kt_ok.max(buck_scale_err),
+            limit: 1e-12,
+        },
+        Check {
+            what: "Diamond D6 shock: uncaged 30g snaps (SF<0.05) vs PEEK caged SF>=2",
+            off: caging_ok,
+            limit: 0.0,
+        },
+        Check {
+            what: "Diamond D6 Tet10 FEM: 3D clamped-root bending stress vs 6FL/(wt^2)",
+            off: root_fem.rel_diff,
+            limit: 0.08,
+        },
+    ]
+}
+
 /// Run every core physics verification check in parallel.
 #[must_use]
 pub fn all() -> Vec<Check> {
-    let groups: [fn() -> Vec<Check>; 15] = [
+    let groups: [fn() -> Vec<Check>; 16] = [
         box_formula,
         cylinder_and_tunnel,
         ball,
@@ -1120,6 +1207,7 @@ pub fn all() -> Vec<Check> {
         magnetics_and_shielding,
         seismic_peterson_psd,
         optics_and_thermal_enclosure,
+        shock_caging_and_root_fem,
     ];
     std::thread::scope(|scope| {
         let running = groups.map(|g| scope.spawn(g));

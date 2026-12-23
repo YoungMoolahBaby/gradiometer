@@ -17,6 +17,7 @@ pub mod optics;
 pub mod seismic;
 pub mod self_gravity;
 pub mod servo;
+pub mod shock;
 pub mod thermal;
 pub mod tolerance;
 pub mod twin;

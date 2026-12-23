@@ -317,6 +317,8 @@ impl GradiometerVariant for RotatingAccelerometer {
             magnetics: None,
             thermal: None,
             optics: None,
+            shock: None,
+            system_power_w: Some(85.0), // 3 precision spin motors + optical encoders + oven
             noise,
             warnings,
         }

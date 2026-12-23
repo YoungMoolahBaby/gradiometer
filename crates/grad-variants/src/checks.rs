@@ -106,12 +106,16 @@ pub fn all() -> Vec<Check> {
         limit: 1e-6,
     });
 
-    // 5. Layer 3A Fabrication Package: every CAD mesh watertight & manifold, exact 0.85 mm electrode
-    //    gap verified on SDF, and zero bob-to-wall / endcap interference!
+    // 5. Layer 3A + Diamond D6 Full 8-Part Fabrication Package: every CAD mesh watertight & manifold,
+    //    exact 0.85 mm electrode gap + dual Mu-Metal shield clearances, and honest SWaP mass closure!
     let (fab_rep, _) = build_fabrication_package(&cb);
     checks.push(Check {
-        what: "Layer 3A CAD: all 4 BOM part meshes watertight & manifold",
-        off: if fab_rep.all_meshes_valid { 0.0 } else { 1.0 },
+        what: "Layer 3A+D6 CAD: all 8 BOM part meshes watertight & manifold",
+        off: if fab_rep.all_meshes_valid && fab_rep.parts.len() == 8 {
+            0.0
+        } else {
+            1.0
+        },
         limit: 0.0,
     });
     checks.push(Check {
@@ -122,9 +126,16 @@ pub fn all() -> Vec<Check> {
         limit: 1e-2,
     });
     checks.push(Check {
-        what: "Layer 3A CAD: all internal bob/chamber/endcap clearances pass",
+        what: "Layer 3A+D6 CAD: all bob/chamber/endcap/Mu-Metal clearances pass",
         off: if fab_rep.clearances.all_clear { 0.0 } else { 1.0 },
         limit: 0.0,
+    });
+    let cb_sc = cb.evaluate(&Environment::PORTABLE_QUIET, 60.0, 200);
+    let sc_mass = cb_sc.active_mass_kg + cb_sc.housing_mass_kg;
+    checks.push(Check {
+        what: "Diamond D6 SWaP: Scorecard all-up mass matches 8-part CAD BOM",
+        off: (sc_mass / fab_rep.all_up_head_mass_kg - 1.0).abs(),
+        limit: 0.12,
     });
 
     // 5b. Diamond D3: True 3D solid-to-solid self-gravity of flanged chamber + 0.85 mm yokes on 3D bar

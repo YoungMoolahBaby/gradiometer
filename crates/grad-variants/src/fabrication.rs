@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use grad_core::flexure::SuspensionTopology;
 use grad_core::gravity::{EOTVOS, Lumps};
-use grad_core::materials::Material;
+use grad_core::materials::{AL_6061, MU_METAL, Material, PEEK};
 
 use crate::crossed_bar::CrossedBarTorsion;
 
@@ -49,6 +49,10 @@ pub struct ClearanceReport {
     pub bob_to_chamber_wall_mm: f64,
     /// Vertical clearance between bar assembly and chamber end-caps, mm.
     pub bar_to_endcap_mm: f64,
+    /// Radial clearance between Invar chamber outer wall and inner Mu-Metal shield, mm.
+    pub chamber_to_inner_shield_mm: f64,
+    /// Radial air/vacuum gap between inner and outer Mu-Metal shields, mm.
+    pub inner_to_outer_shield_mm: f64,
     pub all_clear: bool,
 }
 
@@ -57,7 +61,12 @@ pub struct ClearanceReport {
 pub struct FabricationReport {
     pub design_id: String,
     pub parts: Vec<BomPartReport>,
+    /// Total mechanical BOM mass (all 8 fabricated CAD parts), kg.
     pub total_bom_mass_kg: f64,
+    /// Compact optical laser + FPGA/24-bit ADC + HV servo electronics payload, kg.
+    pub electronics_payload_kg: f64,
+    /// True all-up field-portable head mass (`total_bom_mass_kg + electronics_payload_kg`), kg.
+    pub all_up_head_mass_kg: f64,
     pub all_meshes_valid: bool,
     pub clearances: ClearanceReport,
 }
@@ -72,17 +81,17 @@ pub struct BuiltPart {
 /// ConFlat-style flanges + optical homodyne viewport + HV/vacuum feedthrough boss).
 #[must_use]
 pub fn build_vacuum_chamber_solid(d: &CrossedBarTorsion) -> Solid {
-    let r_in = d.bar_length_m * 500.0 + d.bob_radius_mm() + 18.0;
+    let r_in = d.chamber_inner_radius_mm();
     let h_in = r_in;
-    let wall = 4.0;
+    let wall = d.chamber_wall_mm;
     let r_out = r_in + wall;
     let h_out = h_in + wall;
 
     let body = Solid::cylinder(r_out, h_out).subtract(Solid::cylinder(r_in, h_in));
 
     // Top & bottom symmetric mounting flanges (equal mass top/bottom preserves self-gravity symmetry!)
-    let flange_r = r_out + 10.0;
-    let flange_half_h = 2.5;
+    let flange_r = r_out + 8.0;
+    let flange_half_h = 2.0;
     let top_flange = Solid::cylinder(flange_r, flange_half_h)
         .subtract(Solid::cylinder(r_in, flange_half_h + 1.0))
         .translate(Vector3::new(0.0, 0.0, h_out - flange_half_h));
@@ -171,6 +180,66 @@ pub fn build_electrode_yoke_solid(d: &CrossedBarTorsion) -> Solid {
     pad_pos.union(pad_neg).union(bridge).union(leg_pos).union(leg_neg)
 }
 
+/// Build one nested cylindrical laminated magnetic shield shell (`1 mm` annealed HyMu-80 Mu-Metal
+/// bonded to a `1 mm` non-magnetic Al-6061 stress-relief/thermal liner = `2.0 mm` wall).
+#[must_use]
+pub fn build_mumetal_shield_solid(r_in_mm: f64, wall_mm: f64) -> Solid {
+    let r_out = r_in_mm + wall_mm;
+    let h_in = r_in_mm;
+    let h_out = h_in + wall_mm;
+    Solid::cylinder(r_out, h_out).subtract(Solid::cylinder(r_in_mm, h_in))
+}
+
+/// Build one 3-point kinematic PEEK launch-lock caging clamp ring (engages central silica hub
+/// during 30g field transport, keeping bar travel < 0.08 mm inside the 0.85 mm electrode gap).
+#[must_use]
+pub fn build_caging_clamp_solid() -> Solid {
+    let ring = Solid::cylinder(20.0, 3.0).subtract(Solid::cylinder(13.0, 4.0));
+    let mut out = ring;
+    for k in 0..3 {
+        let ang = k as f64 * (2.0 * std::f64::consts::PI / 3.0);
+        let rot = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), ang);
+        let lug = Solid::cuboid(Vector3::new(4.5, 2.5, 3.0))
+            .translate(Vector3::new(11.5, 0.0, 0.0))
+            .rotate(rot);
+        out = out.union(lug);
+    }
+    out
+}
+
+/// Build the CNC Al-6061-T6 orthogonal 3-axis carrier frame holding all 3 shielded chambers
+/// above a central tripod leveling baseplate.
+#[must_use]
+pub fn build_triaxial_frame_solid(d: &CrossedBarTorsion) -> Solid {
+    let shield = d.effective_magnetic_shield();
+    let r_bay = shield.r2_mm + shield.thickness_mm + 2.0; // snug fit outside outer shield
+    let offset = r_bay + 8.0;
+    let ring_w = 5.0;
+    let ring_h = 8.0;
+
+    let bay_ring = Solid::cylinder(r_bay + ring_w, ring_h).subtract(Solid::cylinder(r_bay, ring_h + 2.0));
+    let rot_x = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), std::f64::consts::FRAC_PI_2);
+    let rot_y = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), std::f64::consts::FRAC_PI_2);
+
+    // 3 orthogonal bay rings connected to a central hollow structural core + tripod baseplate
+    let bay_z = bay_ring.clone().translate(Vector3::new(0.0, 0.0, offset * 0.55));
+    let bay_x = bay_ring
+        .clone()
+        .rotate(rot_x)
+        .translate(Vector3::new(offset * 0.55, 0.0, 0.0));
+    let bay_y = bay_ring
+        .rotate(rot_y)
+        .translate(Vector3::new(0.0, offset * 0.55, 0.0));
+    let spine = Solid::cuboid(Vector3::new(offset * 0.45, 7.0, 7.0))
+        .union(Solid::cuboid(Vector3::new(7.0, offset * 0.45, 7.0)))
+        .union(Solid::cuboid(Vector3::new(7.0, 7.0, offset * 0.45)));
+    let baseplate = Solid::cylinder(48.0, 4.0)
+        .subtract(Solid::cylinder(24.0, 6.0))
+        .translate(Vector3::new(0.0, 0.0, -offset * 0.45));
+
+    bay_z.union(bay_x).union(bay_y).union(spine).union(baseplate)
+}
+
 /// Build the full 3-axis chamber + internal assembly preview (for single-file CAD inspection).
 #[must_use]
 pub fn build_single_axis_cutaway_solid(d: &CrossedBarTorsion) -> Solid {
@@ -243,6 +312,16 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
     let bob_solid = build_tungsten_bob_solid(design);
     let bar_solid = build_silica_bar_hub_solid(design);
     let yoke_solid = build_electrode_yoke_solid(design);
+    let shield = design.effective_magnetic_shield();
+    let lam_wall_mm = shield.thickness_mm + 1.0; // 1 mm HyMu-80 + 1 mm Al-6061 support liner
+    let inner_shield_solid = build_mumetal_shield_solid(shield.r1_mm, lam_wall_mm);
+    let outer_shield_solid = build_mumetal_shield_solid(shield.r2_mm, lam_wall_mm);
+    let caging_solid = build_caging_clamp_solid();
+    let frame_solid = build_triaxial_frame_solid(design);
+
+    let mut laminated_shield_mat = MU_METAL;
+    laminated_shield_mat.name = "Mu-Metal/Al-6061 Laminate (1+1 mm)";
+    laminated_shield_mat.density = 0.5 * (MU_METAL.density + AL_6061.density);
 
     let parts = vec![
         mesh_and_validate(
@@ -253,8 +332,8 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
             "±10 µm concentricity; matched top/bottom mass",
             axes,
             &chamber_solid,
-            2.5,
-            3.5,
+            1.6,
+            3.0,
         ),
         mesh_and_validate(
             "02_tungsten_bob",
@@ -272,7 +351,7 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
             "Monolithic Fused-Silica Cross-Beam & Taut-Band Hub",
             &design.flexure_material,
             "Ultrasonic/femtosecond laser machining + flame polish",
-            "±0.5 µm ribbon thickness; optical-contact hub",
+            "±0.5 µm ribbon thickness; r_f/t=5 root fillet",
             axes * 2,
             &bar_solid,
             1.2,
@@ -289,14 +368,57 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
             1.0,
             1.5,
         ),
+        mesh_and_validate(
+            "05_mumetal_inner",
+            "Inner Annealed Mu-Metal Shield + Al-6061 Liner",
+            &laminated_shield_mat,
+            "Hydroform + H2 magnetic anneal + epoxy Al stiffener",
+            "μr >= 25,000 post-anneal; zero mechanical preload",
+            axes,
+            &inner_shield_solid,
+            1.5,
+            3.0,
+        ),
+        mesh_and_validate(
+            "06_mumetal_outer",
+            "Outer Annealed Mu-Metal Shield + Al-6061 Thermal Shell",
+            &laminated_shield_mat,
+            "Hydroform + H2 magnetic anneal + 2 µm Au low-ε coat",
+            "10 mm radial air gap to inner shield (72.9 dB S_B)",
+            axes,
+            &outer_shield_solid,
+            1.6,
+            3.0,
+        ),
+        mesh_and_validate(
+            "07_caging_clamp",
+            "3-Point Kinematic PEEK Launch-Lock Caging Ring",
+            &PEEK,
+            "5-axis CNC Victrex 450G PEEK (NASA low-outgassing)",
+            "50 µm locked clearance; survives 30g transit shock",
+            axes,
+            &caging_solid,
+            1.0,
+            1.5,
+        ),
+        mesh_and_validate(
+            "08_triaxial_frame",
+            "Orthogonal 3-Axis Al-6061-T6 Tripod Carrier Frame",
+            &AL_6061,
+            "5-axis CNC Al-6061-T6 + kinematic tripod baseplate",
+            "±0.05 deg inter-axis orthogonality (calibrated online)",
+            1,
+            &frame_solid,
+            2.5,
+            4.0,
+        ),
     ];
 
-    // Exact SDF clearance verification (zero collision across the assembled head!)
+    // Exact SDF clearance verification (zero collision across the entire 8-part assembled head!)
     let r_bob = design.bob_radius_mm();
     let r_arm = design.bar_length_m * 500.0;
-    let r_in = r_arm + r_bob + 18.0;
-    // Evaluate yoke SDF right at the bob's +Y apex `(0, r_bob, 0)` -> exact electrode gap,
-    // and at the bob's -Z bottom `(0, 0, -r_bob)` -> verify U-bridge clearance!
+    let r_in = design.chamber_inner_radius_mm();
+    let r_out = r_in + design.chamber_wall_mm;
     let measured_electrode_gap_mm = yoke_solid.evaluate(&Point3::new(0.0, r_bob, 0.0));
     let bob_bottom_to_bridge_mm = yoke_solid.evaluate(&Point3::new(0.0, 0.0, -r_bob));
     let bob_to_chamber_wall_mm = r_in - (r_arm + r_bob);
@@ -307,18 +429,25 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
         SuspensionTopology::TopHanging { .. } => 8.0,
     };
     let bar_to_endcap_mm = r_in - (hub_hh + design.ribbon_height_mm);
+    let chamber_to_inner_shield_mm = shield.r1_mm - r_out;
+    let inner_to_outer_shield_mm = shield.r2_mm - (shield.r1_mm + lam_wall_mm);
     let clearances = ClearanceReport {
         nominal_electrode_gap_mm: design.actuator.gap_mm,
         measured_electrode_gap_mm,
         bob_to_chamber_wall_mm,
         bar_to_endcap_mm,
+        chamber_to_inner_shield_mm,
+        inner_to_outer_shield_mm,
         all_clear: (measured_electrode_gap_mm - design.actuator.gap_mm).abs() < 0.02
             && bob_bottom_to_bridge_mm >= 1.5
             && bob_to_chamber_wall_mm >= 15.0
-            && bar_to_endcap_mm >= 5.0,
+            && bar_to_endcap_mm >= 5.0
+            && chamber_to_inner_shield_mm >= 5.0
+            && inner_to_outer_shield_mm >= 6.0,
     };
 
-    let total_bom_mass_kg = parts.iter().map(|p| p.report.total_mass_kg).sum();
+    let total_bom_mass_kg: f64 = parts.iter().map(|p| p.report.total_mass_kg).sum();
+    let electronics_payload_kg = 0.75;
     let all_meshes_valid = parts
         .iter()
         .all(|p| p.report.is_watertight && p.report.is_manifold && p.report.triangles > 0);
@@ -327,6 +456,8 @@ pub fn build_fabrication_package(design: &CrossedBarTorsion) -> (FabricationRepo
         design_id: design.id.to_string(),
         parts: parts.iter().map(|p| p.report.clone()).collect(),
         total_bom_mass_kg,
+        electronics_payload_kg,
+        all_up_head_mass_kg: total_bom_mass_kg + electronics_payload_kg,
         all_meshes_valid,
         clearances,
     };

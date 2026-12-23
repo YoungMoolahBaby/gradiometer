@@ -11,6 +11,7 @@ use crate::environment::Environment;
 use crate::magnetics::MagneticsReport;
 use crate::optics::OpticsReport;
 use crate::servo::ServoTrimReport;
+use crate::shock::ShockAndCagingReport;
 use crate::thermal::ThermalReport;
 
 /// Which component(s) of the gravity gradient tensor `Γ` an architecture senses.
@@ -169,6 +170,10 @@ pub struct Scorecard {
     pub thermal: Option<ThermalReport>,
     /// First-principles optical homodyne/FP readout & radiation-pressure report (Diamond D5).
     pub optics: Option<OpticsReport>,
+    /// First-principles 30g transport shock, caging clamp & vacuum-vessel buckling report (Diamond D6).
+    pub shock: Option<ShockAndCagingReport>,
+    /// Total system electrical power budget (laser + servo FPGA/HV + optional active TEC), W (Diamond D6).
+    pub system_power_w: Option<f64>,
     /// Noise & drift budget over `dwell_s`, E.
     pub noise: NoiseBudget,
     /// Key design feasibility / warning flags (empty = clean).

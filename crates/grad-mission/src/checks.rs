@@ -142,14 +142,23 @@ pub fn all() -> Vec<Check> {
     } else {
         1.0
     };
+    let shock_bad = if o
+        .shock
+        .is_some_and(|sh| sh.shock_safe && sh.caged_safety_factor >= c.min_caged_shock_sf)
+    {
+        0.0
+    } else {
+        1.0
+    };
     let violation = (c.min_f0_hz - m6.f_torsion_hz)
         .max(c.min_mode_separation - m6.mode_separation_ratio)
         .max(c.min_safety_factor - m6.axial_safety_factor)
         .max(total_mass - c.max_total_head_mass_kg)
         .max(servo_bad)
+        .max(shock_bad)
         .max(0.0);
     checks.push(Check {
-        what: "Gate 4 optimizer strictly satisfies mass/f0/SF/5x-mode/servo",
+        what: "Gate 4 optimizer satisfies SWaP-mass/f0/SF/5x-mode/servo/30g-shock",
         off: violation,
         limit: 0.0,
     });
@@ -321,7 +330,7 @@ pub fn all() -> Vec<Check> {
         1.0
     };
     checks.push(Check {
-        what: "Layer 4B planner: 10 kg head sweeps 100 m border <30 min @ 5s",
+        what: "Layer 4B planner: portable head sweeps 100 m border <30 min @ 5s",
         off: plan_ok,
         limit: 0.0,
     });

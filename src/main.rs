@@ -11,7 +11,10 @@
 use std::path::PathBuf;
 
 use grad_core::environment::Environment;
-use grad_core::fem::{mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem};
+use grad_core::fem::{
+    mujoco_verify_torsion_freq_hz, validate_flexure_with_tet10_fem,
+    validate_root_stress_with_tet10_fem,
+};
 use grad_core::gravity::point_mass;
 use grad_core::magnetics::{MagneticShieldSpec, analyze_crossed_bar_magnetics};
 use grad_core::materials::FUSED_SILICA;
@@ -165,8 +168,8 @@ fn main() {
         }
     }
 
-    // 4. Gate 4 joint design optimization (Portable High-Tier Crossed-Bar)
-    println!("\n=== Gate 4 Joint Optimization (Portable Quiet, 60 s dwell, <= 12 kg head) ===");
+    // 4. Gate 4 joint design optimization (Portable High-Tier Crossed-Bar, true all-up SWaP <= 18 kg)
+    println!("\n=== Gate 4 Joint Optimization (Portable Quiet, 60 s dwell, <= 18 kg true all-up SWaP) ===");
     let opt = optimize_crossed_bar(
         &CrossedBarTorsion::portable_fused_silica(),
         &Environment::PORTABLE_QUIET,
@@ -372,6 +375,31 @@ fn main() {
             th.active_power_w
         );
     }
+    if let Some(sh) = o.shock {
+        let root_fem = validate_root_stress_with_tet10_fem(10.0, 2.5, 0.5, &FUSED_SILICA);
+        println!("\n=== Diamond D6: 30g Transit Shock, PEEK Caging, Root Tet10 FEM & True SWaP ===");
+        println!(
+            "  30g uncaged root stress = {:.0} MPa (SF={:.4} -> SNAPS) | PEEK caged = {:.1} MPa (SF={:.2}, stroke={:.3} mm < 0.425 mm)",
+            sh.uncaged_peak_stress_mpa,
+            sh.uncaged_safety_factor,
+            sh.caged_peak_stress_mpa,
+            sh.caged_safety_factor,
+            sh.caged_stroke_mm
+        );
+        println!(
+            "  Tet10 3D FEM clamped-root stress = {:.3} MPa vs exact 6FL/(wt²) = {:.3} MPa (diff {:.2}%)",
+            root_fem.fem_root_stress_mpa,
+            root_fem.analytic_root_stress_mpa,
+            root_fem.rel_diff * 100.0
+        );
+        println!(
+            "  2.5 mm Invar-36 vacuum shell: buckling SF = {:.1}x | hoop SF = {:.1}x | system power = {:.1} W | shock_safe = {}",
+            sh.vacuum_buckling_sf,
+            sh.vacuum_hoop_sf,
+            o.system_power_w.unwrap_or(0.0),
+            sh.shock_safe
+        );
+    }
 
     // 5. Security 3D full-tensor inversion demo using the optimized instrument's real noise floor
     println!("\n=== Full-Tensor 3D Tunnel Localization Demo (9 stations x 2 m spacing) ===");
@@ -561,13 +589,19 @@ fn main() {
         );
     }
     println!(
-        "  Total BOM mass = {:.2} kg | all_meshes_valid = {} | clearances: elec_gap = {:.3} mm (spec {:.2}), wall = {:.1} mm, endcap = {:.1} mm (all_clear = {})",
+        "  BOM mech mass = {:.2} kg + {:.2} kg elec => All-Up = {:.2} kg | all_meshes_valid = {}",
         fab_rep.total_bom_mass_kg,
-        fab_rep.all_meshes_valid,
+        fab_rep.electronics_payload_kg,
+        fab_rep.all_up_head_mass_kg,
+        fab_rep.all_meshes_valid
+    );
+    println!(
+        "  Clearances: elec={:.3} mm | wall={:.1} mm | endcap={:.1} mm | ch->sh1={:.1} mm | sh1->sh2={:.1} mm (all_clear={})",
         fab_rep.clearances.measured_electrode_gap_mm,
-        fab_rep.clearances.nominal_electrode_gap_mm,
         fab_rep.clearances.bob_to_chamber_wall_mm,
         fab_rep.clearances.bar_to_endcap_mm,
+        fab_rep.clearances.chamber_to_inner_shield_mm,
+        fab_rep.clearances.inner_to_outer_shield_mm,
         fab_rep.clearances.all_clear
     );
     let d3 = analyze_assembly_self_gravity(&opt.optimized_design);

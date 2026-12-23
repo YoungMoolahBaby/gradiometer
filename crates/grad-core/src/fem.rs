@@ -44,6 +44,19 @@ pub struct FemValidationReport {
     pub n_vertices: usize,
 }
 
+/// Diamond D6 3D `Tet10` FEM clamped-root bending stress verification result.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct FemRootStressReport {
+    /// 3D `Tet10` FEM peak clamped-root outer-fiber axial stress `σ_xx`, MPa.
+    pub fem_root_stress_mpa: f64,
+    /// Analytical Euler-Bernoulli plane-strain root bending stress `(E/(1-ν²)) (3 t δ / (2 L²))`, MPa.
+    pub analytic_root_stress_mpa: f64,
+    /// Relative agreement between 3D Tet10 FEM and analytical root stress.
+    pub rel_diff: f64,
+    /// Applied tip deflection `δ`, mm.
+    pub tip_deflection_mm: f64,
+}
+
 fn material_field_from(mat: &Material) -> MaterialField {
     let nh = NeoHookean::from_young_poisson(mat.youngs_modulus, mat.poisson);
     MaterialField::uniform(nh.mu(), nh.lambda())
@@ -246,6 +259,91 @@ pub fn validate_flexure_with_tet10_fem(
         torsion_vs_vlasov_rel_diff: (fem_torsion - vlasov_clamped).abs() / vlasov_clamped,
         n_tets,
         n_vertices: n_verts,
+    }
+}
+
+/// Diamond D6: Verify clamped-root outer-fiber bending stress directly on a 3D quadratic `Tet10`
+/// fused-silica flexure coupon via CortenForge `CpuTet10NHSolver`.
+///
+/// Extracts the exact quadratic-edge axial strain `ε_xx = (-3 u_x(0) + 4 u_x(Δx/2) - u_x(Δx)) / Δx`
+/// along the centerline top fiber at the clamped root and compares `σ_xx = E/(1-ν²) ε_xx` against
+/// analytical cantilever root bending stress `σ_max = 6 F L / (w t²)`.
+#[must_use]
+pub fn validate_root_stress_with_tet10_fem(
+    length_mm: f64,
+    width_mm: f64,
+    thickness_mm: f64,
+    mat: &Material,
+) -> FemRootStressReport {
+    let nx = 10;
+    let ny = 4;
+    let nz = 2;
+    let l = length_mm * MM;
+    let w = width_mm * MM;
+    let t = thickness_mm * MM;
+    let dx = l / nx as f64;
+    let field = material_field_from(mat);
+    let tet4 = HandBuiltTetMesh::cantilever_bilayer_beam(nx, ny, nz, l, w, t, &field);
+    let mesh = Tet10Mesh::from_tet4(&tet4);
+
+    let tol = 1e-7 * l;
+    let pinned = pick_vertices_by_predicate(&mesh, |p| p.x <= tol);
+    let tip_verts = pick_vertices_by_predicate(&mesh, |p| (p.x - l).abs() <= tol);
+    let loaded: Vec<_> = tip_verts.iter().map(|&v| (v, LoadAxis::AxisZ)).collect();
+
+    let k_est = 3.0 * mat.youngs_modulus * (w * t.powi(3) / 12.0) / l.powi(3);
+    let f_total = k_est * (1e-3 * t);
+    let f_per_v = f_total / tip_verts.len() as f64;
+    let theta = Tensor::from_slice(&[f_per_v], &[1]);
+
+    let bc = BoundaryConditions::new(pinned, loaded);
+    let mut cfg = SolverConfig::skeleton();
+    cfg.density = 0.0;
+    cfg.gravity_z = 0.0;
+    cfg.tol = (f_total * 1e-6).max(1e-6);
+    cfg.max_newton_iter = 30;
+
+    let solver = CpuTet10NHSolver::new(Tet10, mesh.clone(), NullContact, cfg, bc);
+    let x0 = rest_positions_tensor(&mesh);
+    let v0 = Tensor::zeros(&[3 * mesh.n_vertices()]);
+    let step = solver.replay_step(&x0, &v0, &theta, 1.0);
+
+    let mean_uz: f64 = tip_verts
+        .iter()
+        .map(|&v| step.x_final[3 * v as usize + 2] - mesh.positions()[v as usize].z)
+        .sum::<f64>()
+        / tip_verts.len() as f64;
+
+    // Sample centerline (y ≈ w/2) bottom fiber (z ≈ 0, tension under +Z bending!) at x = 0, dx/2, dx
+    let yc = 0.5 * w;
+    let find_ux = |x_target: f64, z_target: f64| -> f64 {
+        let mut best_v = 0usize;
+        let mut best_d = f64::INFINITY;
+        for (idx, p) in mesh.positions().iter().enumerate() {
+            let d = (p.x - x_target).powi(2) + (p.y - yc).powi(2) + (p.z - z_target).powi(2);
+            if d < best_d {
+                best_d = d;
+                best_v = idx;
+            }
+        }
+        step.x_final[3 * best_v] - mesh.positions()[best_v].x
+    };
+
+    // Exact 3-point quadratic Lagrange derivative at x = 0 (averaged across tension/compression faces)
+    let eps_bot = (-3.0 * find_ux(0.0, 0.0) + 4.0 * find_ux(0.5 * dx, 0.0) - find_ux(dx, 0.0)) / dx;
+    let eps_top = (-3.0 * find_ux(0.0, t) + 4.0 * find_ux(0.5 * dx, t) - find_ux(dx, t)) / dx;
+    let eps_xx = 0.5 * (eps_bot.abs() + eps_top.abs());
+    let e_plane = mat.youngs_modulus / (1.0 - mat.poisson * mat.poisson);
+    let fem_stress_pa = e_plane * eps_xx;
+
+    // Analytical root bending stress at clamped end: σ_xx = 6 F L / (w t²)
+    let analytic_stress_pa = 6.0 * f_total * l / (w * t * t);
+
+    FemRootStressReport {
+        fem_root_stress_mpa: fem_stress_pa * 1e-6,
+        analytic_root_stress_mpa: analytic_stress_pa * 1e-6,
+        rel_diff: (fem_stress_pa - analytic_stress_pa).abs() / analytic_stress_pa,
+        tip_deflection_mm: mean_uz * 1e3,
     }
 }
 
