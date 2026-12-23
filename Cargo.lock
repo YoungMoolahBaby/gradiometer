@@ -1059,6 +1059,7 @@ dependencies = [
 name = "grad-mission"
 version = "0.1.0"
 dependencies = [
+ "cortenforge",
  "grad-core",
  "grad-variants",
  "nalgebra 0.34.2",

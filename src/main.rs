@@ -33,8 +33,9 @@ use grad_mission::multihyp::{
     classify_2d_survey, invert_finite_tunnel, make_2d_grid_positions,
 };
 use grad_mission::optimizer::{DesignConstraints, optimize_crossed_bar};
-use grad_mission::planner::{SurveySpec, plan_corridor_survey};
+use grad_mission::planner::{SurveySpec, compare_multi_env_corridor, plan_corridor_survey};
 use grad_mission::scene::SecurityScene;
+use grad_mission::terrain::run_border_terrain_benchmark;
 use grad_variants::crossed_bar::CrossedBarTorsion;
 use grad_variants::fabrication::{
     analyze_assembly_self_gravity, analyze_rag_assembly_self_gravity,
@@ -681,6 +682,37 @@ fn main() {
         fin_est.half_length_m
     );
 
+    // 5d. Layer 5B: 3D Topographic Terrain Gravity Modeling & Subtraction (Berm + Ditch + Retaining Wall)
+    let ter_rep = run_border_terrain_benchmark(sigma_l5, 0x15B0_2026_0000_0001);
+    println!(
+        "\n=== Layer 5B: 3D CortenForge Terrain Subtraction (Berm + Ditch + Wall, {} voxels) ===",
+        ter_rep.terrain_voxels
+    );
+    println!(
+        "  Terrain grid field: peak ‖Γ‖ = {:.1} E | spatial span = {:.1} E (breaks constant B_0!)",
+        ter_rep.terrain_peak_norm_e, ter_rep.terrain_spatial_span_e
+    );
+    println!(
+        "  Clear ground (NO tunnel): Raw = {:?} (FALSE ALARM!) -> Terrain-Corrected = {:?}",
+        ter_rep.clear_raw_verdict, ter_rep.clear_corrected_verdict
+    );
+    println!(
+        "  Blind 53°/11° tunnel: Raw err = {:.1}° az / {:.2} m z -> Corrected = {:.2}° az / {:.3} m z ({:?})",
+        ter_rep.tunnel_raw_az_err_deg,
+        ter_rep.tunnel_raw_depth_err_m,
+        ter_rep.tunnel_corr_az_err_deg,
+        ter_rep.tunnel_corr_depth_err_m,
+        ter_rep.tunnel_corr_verdict
+    );
+    println!(
+        "  Unknown +20% soil density (true {:.2}x): Joint VarPro est = {:.4}x | tunnel err = {:.2}° az / {:.3} m z | +10cm LiDAR DEM RMS = {:.3} E",
+        ter_rep.true_density_scale,
+        ter_rep.joint_cal_density_scale,
+        ter_rep.joint_cal_az_err_deg,
+        ter_rep.joint_cal_depth_err_m,
+        ter_rep.lidar_10cm_dem_rms_e
+    );
+
     // 6. Layer 3B: Live 4-DOF Closed-Loop MuJoCo Digital Twin of the Gate 4 Optimized Head
     println!("\n=== Layer 3B: 4-DOF Closed-Loop MuJoCo Digital Twin (200 Hz PID+Notch + Nonlinear ES) ===");
     let twin_cfg = DigitalTwinConfig {
@@ -886,14 +918,14 @@ fn main() {
         rag_sc_q.noise.total_e, rag_sc_u.noise.total_e, rag_sc_m.noise.total_e
     );
 
-    // 8. Layer 4B: 100 m Border-Corridor Mission Sweep Comparison (All Frontier Classes)
+    // 8. Layer 4B + 5B: 100 m Border-Corridor Mission Sweep Comparison (D8 gzz gain + Multi-Env)
     let survey = SurveySpec::BORDER_100M_10M_DEEP;
     println!(
-        "\n=== Layer 4B: 100 m Security Corridor Sweep Plan (10 m deep 2 m tunnel, >=5σ, <=0.25 m 1σ) ==="
+        "\n=== Layer 4B+5B: 100 m Security Corridor Sweep Plan (D8 6->5 gain, 10 m deep 2 m tunnel, >=5σ, <=0.25 m 1σ) ==="
     );
     println!(
-        "  {:<20} {:>7} {:>5} {:>4} {:>6} {:>7} {:>7} {:>7} {:>8} {:>4}",
-        "class", "mass kg", "dx m", "stns", "dwell", "sig E", "wc SNR", "dz 1σ", "sweep", "ok"
+        "  {:<20} {:>7} {:>5} {:>5} {:>4} {:>6} {:>7} {:>7} {:>7} {:>8} {:>4}",
+        "class", "mass kg", "gain", "dx m", "stns", "dwell", "sig E", "wc SNR", "dz 1σ", "sweep", "ok"
     );
     let contenders: Vec<&dyn GradiometerVariant> = vec![
         &opt.optimized_design,
@@ -902,12 +934,13 @@ fn main() {
         portfolio[7].as_ref(), // quantum_lmt4
         portfolio[8].as_ref(), // sgg_4k_squid
     ];
-    for c in contenders {
-        let p = plan_corridor_survey(c, &Environment::PORTABLE_QUIET, &survey);
+    for c in &contenders {
+        let p = plan_corridor_survey(*c, &Environment::PORTABLE_QUIET, &survey);
         println!(
-            "  {:<20} {:>7.1} {:>5.1} {:>4} {:>5.0}s {:>7.3} {:>7.1} {:>6.3}m {:>6.1}m {:>4}",
+            "  {:<20} {:>7.1} {:>5.3} {:>5.1} {:>4} {:>5.0}s {:>7.3} {:>7.1} {:>6.3}m {:>6.1}m {:>4}",
             p.variant_id,
             p.total_head_mass_kg,
+            p.tensor_noise_gain,
             p.station_spacing_m,
             p.num_stations,
             p.dwell_per_station_s,
@@ -916,6 +949,31 @@ fn main() {
             p.depth_sigma_crlb_m,
             p.total_sweep_min,
             if p.mission_feasible { "YES" } else { "NO" }
+        );
+    }
+
+    println!("\n=== Layer 5B: Multi-Environment Operational Corridor Trade (Quiet vs Urban D9 Tilt vs Mobile) ===");
+    println!(
+        "  {:<18} | {:^24} | {:^24} | {:^24}",
+        "class", "PORTABLE_QUIET", "PORTABLE_URBAN (D9 tilt)", "MOBILE_VEHICLE"
+    );
+    let multi_rows = compare_multi_env_corridor(&contenders);
+    for row in &multi_rows {
+        let fmt_env = |p: &grad_mission::planner::SurveyPlan| {
+            format!(
+                "{:>5.2}E {:>5.1}σ {:>5.1}m {}",
+                p.station_noise_e,
+                p.worst_case_snr.min(999.9),
+                p.total_sweep_min,
+                if p.mission_feasible { "OK" } else { "NO" }
+            )
+        };
+        println!(
+            "  {:<18} | {:<24} | {:<24} | {:<24}",
+            row.variant_id,
+            fmt_env(&row.quiet),
+            fmt_env(&row.urban),
+            fmt_env(&row.mobile),
         );
     }
 

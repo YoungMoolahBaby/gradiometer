@@ -1,15 +1,17 @@
-//! Layer 4B: Multi-pass 3D Security Survey Mission Planner.
+//! Layer 4B + Layer 5B: Multi-pass 3D Security Survey Mission Planner.
 //!
 //! Given a corridor length, target burial depth, required detection SNR (e.g. 5σ worst-case
-//! between stations) and required 1σ Fisher/CRLB depth uncertainty (e.g. <= 0.35 m), computes
+//! between stations) and required 1σ Fisher/CRLB depth uncertainty (e.g. <= 0.25 m), computes
 //! the optimal station spacing, per-station dwell time, total sweep time (minutes), and
-//! compares every instrument class on real operational security throughput.
+//! compares every instrument class across `PORTABLE_QUIET`, `PORTABLE_URBAN` (D9 `g_0 θ` tilt),
+//! and `MOBILE_VEHICLE` regimes with exact D8 cube-corner `6→5` world-tensor noise gain (`2/√3`).
 
 use nalgebra::Point3;
 use serde::{Deserialize, Serialize};
 
 use grad_core::environment::Environment;
 use grad_core::materials::HOST_ROCK_DENSITY;
+use grad_core::triaxial::{ChamberTriad, analyze_tensor_operator, build_observation_matrix};
 use grad_core::variant::GradiometerVariant;
 
 use crate::clutter::tunnel_crlb;
@@ -44,12 +46,23 @@ impl SurveySpec {
         max_depth_sigma_m: 0.25,
         move_overhead_s: 15.0,
     };
+
+    /// Rapid stop-and-go / vehicle-mounted 100 m corridor sweep (`2.0 s` transit between stations).
+    pub const MOBILE_100M_10M_DEEP: Self = Self {
+        corridor_length_m: 100.0,
+        target_depth_m: 10.0,
+        target_radius_m: 1.0,
+        min_snr: 5.0,
+        max_depth_sigma_m: 0.25,
+        move_overhead_s: 2.0,
+    };
 }
 
 /// Optimized operational survey plan for one instrument variant in one deployment environment.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SurveyPlan {
     pub variant_id: String,
+    pub environment_id: String,
     pub total_head_mass_kg: f64,
     /// Optimal station spacing `Δx`, m.
     pub station_spacing_m: f64,
@@ -57,7 +70,12 @@ pub struct SurveyPlan {
     pub num_stations: usize,
     /// Optimal dwell time per station, s.
     pub dwell_per_station_s: f64,
-    /// Per-station noise floor at chosen dwell, E.
+    /// Single-chamber / native channel noise floor at chosen dwell, E.
+    pub channel_noise_e: f64,
+    /// Diamond D8 cube-corner `6→5` world-`Γ_zz` noise propagation gain (`2/√3 ≈ 1.155` for
+    /// 54.74° 3-axis umbrella/cube-corner heads; `1.000` for direct vertical/orthogonal heads).
+    pub tensor_noise_gain: f64,
+    /// Effective world-frame per-station noise floor (`channel_noise_e * tensor_noise_gain`), E.
     pub station_noise_e: f64,
     /// Worst-case single-station SNR when tunnel lies directly mid-way between two stations.
     pub worst_case_snr: f64,
@@ -69,7 +87,18 @@ pub struct SurveyPlan {
     pub mission_feasible: bool,
 }
 
-/// Plan the fastest feasible security survey for `variant` under `env` meeting `spec`.
+/// Exact Diamond D8 `54.74°` cube-corner `6→5` world-`Γ_zz` noise gain (`‖-(row0 + row1)‖ = 2/√3`).
+#[must_use]
+pub fn cube_corner_gzz_noise_gain() -> f64 {
+    let triads = ChamberTriad::cube_corner_triads();
+    let h = build_observation_matrix(&triads);
+    let (pinv, _, _) = analyze_tensor_operator(&h);
+    (-(pinv.row(0) + pinv.row(1))).norm()
+}
+
+/// Plan the fastest feasible security survey for `variant` under `env` meeting `spec`,
+/// propagating the exact Diamond D8 cube-corner `6→5` world-tensor noise gain (`2/√3 = 1.155`)
+/// for `54.74°` 3-axis heads (`crossed_bar_*` & `rag_ftg`).
 #[must_use]
 pub fn plan_corridor_survey(
     variant: &dyn GradiometerVariant,
@@ -78,8 +107,9 @@ pub fn plan_corridor_survey(
 ) -> SurveyPlan {
     let scene = SecurityScene::smuggling_tunnel(spec.target_depth_m, spec.target_radius_m);
     let lam = -std::f64::consts::PI * spec.target_radius_m.powi(2) * HOST_ROCK_DENSITY;
+    let cube_gain = cube_corner_gzz_noise_gain();
 
-    // Search over practical station spacings (0.20..0.60 * depth) and dwell times (5..300 s)
+    // Search over practical station spacings (0.25..0.50 * depth) and dwell times (5..300 s)
     let spacings = [
         0.25 * spec.target_depth_m,
         0.35 * spec.target_depth_m,
@@ -107,7 +137,15 @@ pub fn plan_corridor_survey(
 
         for &dwell in &dwells {
             let sc = variant.evaluate(env, dwell, 600);
-            let noise_e = sc.noise.total_e;
+            let channel_noise_e = sc.noise.total_e;
+            let tensor_noise_gain = if let Some(tr) = sc.triaxial {
+                tr.gzz_noise_gain
+            } else if variant.id() == "rag_ftg" {
+                cube_gain
+            } else {
+                1.0
+            };
+            let noise_e = channel_noise_e * tensor_noise_gain;
             let snr = if noise_e > 0.0 {
                 worst_sig_e / noise_e
             } else {
@@ -119,10 +157,13 @@ pub fn plan_corridor_survey(
 
             let cand = SurveyPlan {
                 variant_id: sc.variant_id,
+                environment_id: sc.environment_id,
                 total_head_mass_kg: sc.active_mass_kg + sc.housing_mass_kg,
                 station_spacing_m: dx,
                 num_stations: n_stations,
                 dwell_per_station_s: dwell,
+                channel_noise_e,
+                tensor_noise_gain,
                 station_noise_e: noise_e,
                 worst_case_snr: snr,
                 depth_sigma_crlb_m: crlb.sigma_depth_m,
@@ -153,4 +194,42 @@ pub fn plan_corridor_survey(
     }
 
     best.expect("search grid is non-empty")
+}
+
+/// Multi-environment operational corridor comparison row for one instrument class.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiEnvSurveyComparison {
+    pub variant_id: String,
+    pub quiet: SurveyPlan,
+    pub urban: SurveyPlan,
+    pub mobile: SurveyPlan,
+}
+
+/// Compare every contender instrument across `PORTABLE_QUIET`, `PORTABLE_URBAN` (D9 tilt),
+/// and `MOBILE_VEHICLE` under exact D8 cube-corner tensor noise gain.
+#[must_use]
+pub fn compare_multi_env_corridor(
+    contenders: &[&dyn GradiometerVariant],
+) -> Vec<MultiEnvSurveyComparison> {
+    contenders
+        .iter()
+        .map(|&v| MultiEnvSurveyComparison {
+            variant_id: v.id().to_string(),
+            quiet: plan_corridor_survey(
+                v,
+                &Environment::PORTABLE_QUIET,
+                &SurveySpec::BORDER_100M_10M_DEEP,
+            ),
+            urban: plan_corridor_survey(
+                v,
+                &Environment::PORTABLE_URBAN,
+                &SurveySpec::BORDER_100M_10M_DEEP,
+            ),
+            mobile: plan_corridor_survey(
+                v,
+                &Environment::MOBILE_VEHICLE,
+                &SurveySpec::MOBILE_100M_10M_DEEP,
+            ),
+        })
+        .collect()
 }

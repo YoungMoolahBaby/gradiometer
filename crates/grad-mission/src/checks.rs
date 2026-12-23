@@ -1,13 +1,16 @@
 //! Verification checks for security mission inversion and detection math.
 
-use nalgebra::Point3;
+use nalgebra::{Point3, Vector3};
 
 use grad_core::checks::Check;
 use grad_core::environment::Environment;
+use grad_core::exact;
 use grad_core::gravity::point_mass;
 use grad_core::materials::HOST_ROCK_DENSITY;
 use grad_core::tolerance::Rng;
+use grad_core::variant::GradiometerVariant;
 use grad_variants::crossed_bar::CrossedBarTorsion;
+use grad_variants::rag::RotatingAccelerometer;
 
 use crate::clutter::{
     ThreatClass, invert_tunnel_and_clutter, invert_tunnel_with_background, tunnel_crlb,
@@ -19,8 +22,14 @@ use crate::multihyp::{
     make_2d_grid_positions,
 };
 use crate::optimizer::{DesignConstraints, optimize_crossed_bar};
-use crate::planner::{SurveySpec, plan_corridor_survey};
+use crate::planner::{
+    SurveySpec, compare_multi_env_corridor, cube_corner_gzz_noise_gain, plan_corridor_survey,
+};
 use crate::scene::SecurityScene;
+use crate::terrain::{
+    TerrainFeature, TerrainModel, estimate_terrain_scale_nettleton, make_tripod_grid_positions,
+    run_border_terrain_benchmark,
+};
 
 /// Run all mission-level verification checks.
 #[must_use]
@@ -482,6 +491,128 @@ pub fn all() -> Vec<Check> {
         what: "Layer 5A GLRT/BIC: 5-way classification (tunnel/pipe/room/cache/bg)",
         off: mh_all_ok,
         limit: 0.0,
+    });
+
+    // 15. Layer 5B: CortenForge CSG trapezoidal berm/ditch volumes & retaining wall vs Nagy exact prism
+    let terrain = TerrainModel::border_corridor_rugged();
+    let masses = terrain.feature_masses_kg();
+    let mut vol_rel_err = 0.0_f64;
+    for (feat, &m_vox) in terrain.features.iter().zip(masses.iter()) {
+        let (_, rho, _) = feat.build_solid_and_density();
+        if let Some(v_exact) = feat.exact_volume_m3() {
+            let v_vox = m_vox / rho;
+            vol_rel_err = vol_rel_err.max(((v_vox - v_exact) / v_exact).abs());
+        }
+    }
+    // Check retaining wall Lumps vs exact Nagy prism at tripod point (0, 6, 1) m
+    let wall_only = TerrainModel::build(
+        "wall_only",
+        vec![TerrainFeature::RetainingWall {
+            label: "wall".into(),
+            x_center_m: 0.0,
+            y_center_m: 12.6,
+            length_x_m: 36.0,
+            thickness_y_m: 0.6,
+            height_m: 3.0,
+            density_kg_m3: 2400.0,
+            voxel_mm: 300.0,
+        }],
+    );
+    let p_check_m = Point3::new(0.0, 6.0, 1.0);
+    let wall_lumps_e = wall_only.pull_at_m(&p_check_m).eotvos();
+    let wall_exact_e = exact::cuboid(
+        &Point3::new(0.0, 12_600.0, 1_500.0),
+        &Vector3::new(18_000.0, 300.0, 1_500.0),
+        2400.0,
+        &Point3::new(0.0, 6_000.0, 1_000.0),
+    )
+    .eotvos();
+    let wall_rel_err = (wall_lumps_e - wall_exact_e).norm() / wall_exact_e.norm().max(1e-12);
+    checks.push(Check {
+        what: "Layer 5B: CortenForge CSG berm/ditch volumes & wall vs Nagy exact prism",
+        off: vol_rel_err.max(wall_rel_err),
+        limit: 0.02,
+    });
+
+    // 16. Layer 5B: 3D terrain subtraction eliminates rugged border false alarm & restores 53°/11° tunnel
+    let ter_rep = run_border_terrain_benchmark(0.05, 0x15B0_2026_0000_0001);
+    let ter_ok = if ter_rep.terrain_spatial_span_e > 15.0
+        && ter_rep.clear_raw_verdict != MultiHypClass::BackgroundOnly
+        && ter_rep.clear_corrected_verdict == MultiHypClass::BackgroundOnly
+        && ter_rep.tunnel_corr_verdict == MultiHypClass::DeepSmugglingTunnel
+        && ter_rep.tunnel_raw_az_err_deg.max(ter_rep.tunnel_raw_depth_err_m * 10.0) > 2.0
+    {
+        ter_rep
+            .tunnel_corr_az_err_deg
+            .max(ter_rep.tunnel_corr_depth_err_m * 10.0)
+    } else {
+        99.0
+    };
+    checks.push(Check {
+        what: "Layer 5B: 3D terrain subtraction kills false alarm & restores 53°/11° tunnel",
+        off: ter_ok,
+        limit: 1.5,
+    });
+
+    // 17. Layer 5B: Joint Terrain-Density VarPro & Nettleton calibration recover +20% unknown soil density
+    let tripod_grid = make_tripod_grid_positions(5, 5, 3.0, 1.0);
+    let ter_tmpl = terrain.station_tensors_e(&tripod_grid);
+    let mut net_rng = Rng::seeded(0x15B1_2026_0000_0002);
+    let wet_clear: Vec<TensorStation> = tripod_grid
+        .iter()
+        .zip(ter_tmpl.iter())
+        .map(|(&pos, t)| {
+            let mut m = [0.0; 5];
+            for k in 0..5 {
+                m[k] = 1.20 * t[k] + bg_true[k] + net_rng.normal() * 0.05;
+            }
+            TensorStation {
+                position_m: pos,
+                measured_e: m,
+            }
+        })
+        .collect();
+    let (net_scale, net_rms, _) = estimate_terrain_scale_nettleton(&wet_clear, &ter_tmpl);
+    let joint_err = (ter_rep.joint_cal_density_scale - ter_rep.true_density_scale)
+        .abs()
+        .max((net_scale - 1.20).abs())
+        .max(ter_rep.joint_cal_depth_err_m)
+        .max(ter_rep.joint_cal_az_err_deg * 0.05)
+        .max(if net_rms < 0.15 { 0.0 } else { 1.0 });
+    checks.push(Check {
+        what: "Layer 5B: Joint VarPro & Nettleton recover +20% soil density + dipping tunnel",
+        off: joint_err,
+        limit: 0.15,
+    });
+
+    // 18. Layer 5B: Exact D8 cube-corner gzz noise gain (2/√3 = 1.155) wired into multi-env planner
+    let rag_ref = RotatingAccelerometer::ftg_precision();
+    let contenders: Vec<&dyn GradiometerVariant> = vec![&opt.optimized_design, &rag_ref];
+    let multi_env = compare_multi_env_corridor(&contenders);
+    let expected_gain = cube_corner_gzz_noise_gain();
+    let cb_env = &multi_env[0];
+    let rag_env = &multi_env[1];
+    let gain_err = (cb_env.quiet.tensor_noise_gain - expected_gain)
+        .abs()
+        .max((rag_env.quiet.tensor_noise_gain - expected_gain).abs())
+        .max((expected_gain - 2.0 / 3.0_f64.sqrt()).abs());
+    let env_logic_ok = if cb_env.quiet.mission_feasible
+        && cb_env.urban.mission_feasible
+        && cb_env.quiet.station_noise_e < rag_env.quiet.station_noise_e
+        && cb_env.urban.station_noise_e < rag_env.urban.station_noise_e
+        && (cb_env.quiet.station_noise_e
+            - cb_env.quiet.channel_noise_e * cb_env.quiet.tensor_noise_gain)
+            .abs()
+            < 1e-12
+    {
+        gain_err
+    } else {
+        99.0
+    };
+    checks.push(Check {
+        what: "Layer 5B planner: D8 gzz gain (2/√3) wired across quiet/urban/mobile",
+        off: env_logic_ok,
+        limit: 1e-4,
     });
 
     checks
