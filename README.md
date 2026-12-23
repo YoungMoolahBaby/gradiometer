@@ -5,9 +5,9 @@ targeting security void, tunnel, hidden-room, and shielded-mass detection, model
 [CortenForge](https://github.com/via-balaena/CortenForge) 0.10.0.
 
 ```
-cargo test --workspace                            # 118/118 verified physics, FEM, stochastic MuJoCo/RAG, servo, TED/UHV/NEG, EM, 3D self-grav, USGS/tilt seismic, optics/thermal, shock, 3-axis triaxial & CAD checks
+cargo test --workspace                            # 121/121 verified physics, FEM, stochastic MuJoCo/RAG, servo, TED/UHV/NEG, EM, 3D self-grav, USGS/tilt seismic, optics/thermal, shock, 3-axis triaxial, CAD & 2D multi-hyp inversion checks
 cargo clippy --workspace --all-targets -- -D warnings  # zero-warning CI gate
-cargo run                                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–4B + D1–D10b
+cargo run                                         # full 6-class suite: checks, trade study, Gate 4 opt, Layers 2A–5A + D1–D10b
 cargo run -- --json report.json                   # export machine-readable scorecard + optimization JSON
 cargo run -- --fab out_fab/                       # export watertight STL + 3MF BOM parts, cutaway assembly & bom.json
 ```
@@ -26,9 +26,9 @@ cargo run -- --fab out_fab/                       # export watertight STL + 3MF 
   4. `rag` — 3-Disk Full-Tensor Rotating Accelerometer Gradiometer (`2ω` lock-in demodulation)
   5. `quantum_atom` — Differential Cold-Atom ⁸⁷Rb Interferometer (`Nature` 2022 portable & 4ħk LMT)
   6. `superconducting` — Cryogenic 4.2 K Niobium + DC-SQUID Superconducting SGG (Paik/Moody class)
-- **`crates/grad-mission`**: 3D security scenes, Neyman-Pearson detection, clutter-robust VarPro 3D full-tensor inversion + Fisher/CRLB + GLRT threat classifier, Gate 4 optimizer, and 100 m security corridor survey planner.
+- **`crates/grad-mission`**: 3D security scenes, Neyman-Pearson detection, clutter-robust VarPro 3D full-tensor inversion (unknown-azimuth/dipping & finite-length tunnels on 2D grids), 5-way BIC/GLRT Bayesian target classifier, Fisher/CRLB, Gate 4 optimizer, and 100 m security corridor survey planner.
 
-## Key Results (`cargo run`, 2026-12-22, 118/118 physics checks passing, D1–D10b Instrument Foundation 100% Closed)
+## Key Results (`cargo run`, 2026-12-22, 121/121 physics checks passing, D1–D10b + L5A)
 
 ### 100 m Border-Corridor Sweep (10 m deep 2 m tunnel, >=5σ worst-case, <=0.25 m depth 1σ)
 

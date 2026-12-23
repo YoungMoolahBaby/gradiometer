@@ -29,6 +29,9 @@ use grad_core::variant::{GradiometerVariant, export_solid_stl};
 use grad_mission::clutter::invert_tunnel_and_clutter;
 use grad_mission::detection::{evaluate_detection, max_detection_depth_m};
 use grad_mission::inversion::{TensorStation, invert_tunnel};
+use grad_mission::multihyp::{
+    classify_2d_survey, invert_finite_tunnel, make_2d_grid_positions,
+};
 use grad_mission::optimizer::{DesignConstraints, optimize_crossed_bar};
 use grad_mission::planner::{SurveySpec, plan_corridor_survey};
 use grad_mission::scene::SecurityScene;
@@ -588,6 +591,94 @@ fn main() {
     println!(
         "  Clutter-only control (NO tunnel): Verdict = {:?} (GLRT Δχ² = {:.1}, SUV mass = {:.0} kg)",
         tn_res.threat, tn_res.glrt_delta_chi2, tn_res.clutter.mass_kg
+    );
+
+    // 5c. Layer 5A: 2D Areal Grid Unknown-Azimuth / Finite Tunnel & 5-Way Multi-Hypothesis GLRT
+    println!("\n=== Layer 5A: 2D Areal Grid Blind-Azimuth/Dip, Finite Endpoints & 5-Way BIC/GLRT ===");
+    let grid_pts = make_2d_grid_positions(5, 5, 3.0);
+    let sigma_l5 = o.noise.total_e.max(0.02);
+    let az_demo = 53.0_f64.to_radians();
+    let dip_demo = 11.0_f64.to_radians();
+    let angled_demo = SecurityScene {
+        name: "angled_dipping_tunnel".into(),
+        targets: vec![grad_mission::scene::Anomaly::InfiniteTunnel {
+            label: "angled_tunnel".into(),
+            axis_point_m: [1.6 * az_demo.cos(), -1.6 * az_demo.sin(), -6.5],
+            axis_dir: [
+                az_demo.sin() * dip_demo.cos(),
+                az_demo.cos() * dip_demo.cos(),
+                -dip_demo.sin(),
+            ],
+            radius_m: 1.0,
+            density_contrast: -grad_core::materials::HOST_ROCK_DENSITY,
+        }],
+        clutter: Vec::new(),
+    };
+    let build_grid = |sc: &SecurityScene, r: &mut Rng| -> Vec<TensorStation> {
+        grid_pts
+            .iter()
+            .map(|&pos| {
+                let mut m = sc.total_pull_at_m(&Point3::from(pos)).independent_e();
+                for k in 0..5 {
+                    m[k] += bg_wall[k] + r.normal() * sigma_l5;
+                }
+                TensorStation {
+                    position_m: pos,
+                    measured_e: m,
+                }
+            })
+            .collect()
+    };
+    let st_ang = build_grid(&angled_demo, &mut rng);
+    let mh_ang = classify_2d_survey(&st_ang, sigma_l5);
+    println!(
+        "  53°/11° tunnel (5x5 grid, +200 E bg): Verdict = {:?} (P={:.4}) | est az={:.2}° dip={:.2}° z={:.2} m r={:.2} m",
+        mh_ang.winner,
+        mh_ang.winner_posterior,
+        mh_ang.best_tunnel.azimuth_rad.to_degrees(),
+        mh_ang.best_tunnel.dip_rad.to_degrees(),
+        mh_ang.best_tunnel.depth_m,
+        mh_ang.best_tunnel.implied_radius_m
+    );
+    let pipe_az = 118.0_f64.to_radians();
+    let pipe_demo = SecurityScene {
+        name: "utility_pipe".into(),
+        targets: vec![grad_mission::scene::Anomaly::InfiniteTunnel {
+            label: "water_main".into(),
+            axis_point_m: [0.9 * pipe_az.cos(), -0.9 * pipe_az.sin(), -1.6],
+            axis_dir: [pipe_az.sin(), pipe_az.cos(), 0.0],
+            radius_m: 0.35,
+            density_contrast: -grad_core::materials::HOST_ROCK_DENSITY,
+        }],
+        clutter: Vec::new(),
+    };
+    let mh_pipe = classify_2d_survey(&build_grid(&pipe_demo, &mut rng), sigma_l5);
+    let mh_room = classify_2d_survey(&build_grid(&SecurityScene::hidden_room(6.0, 4.0, 3.0), &mut rng), sigma_l5);
+    let fin_az = 37.0_f64.to_radians();
+    let fin_demo = SecurityScene {
+        name: "stopped_tunnel".into(),
+        targets: vec![grad_mission::scene::Anomaly::TunnelSegment {
+            label: "stopped".into(),
+            centre_m: [1.1, -0.8, -4.8],
+            axis_dir: [fin_az.sin(), fin_az.cos(), 0.0],
+            radius_m: 1.0,
+            half_length_m: 4.5,
+            density_contrast: -grad_core::materials::HOST_ROCK_DENSITY,
+        }],
+        clutter: Vec::new(),
+    };
+    let fin_est = invert_finite_tunnel(&build_grid(&fin_demo, &mut rng), [0.5, 0.0, 4.0, 0.5, 3.5, -6000.0]);
+    println!(
+        "  Utility pipe (1.6 m, r=0.35 m): {:?} (P={:.4}) | Hidden room (4x4x3 m @ 6 m): {:?} (P={:.4})",
+        mh_pipe.winner, mh_pipe.winner_posterior, mh_room.winner, mh_room.winner_posterior
+    );
+    println!(
+        "  Stopped finite tunnel (true L/2=4.50 m, 37°): est ({:+.2}, {:+.2}) m, z={:.2} m, az={:.1}°, L/2={:.2} m",
+        fin_est.centre_x_m,
+        fin_est.centre_y_m,
+        fin_est.depth_m,
+        fin_est.azimuth_rad.to_degrees(),
+        fin_est.half_length_m
     );
 
     // 6. Layer 3B: Live 4-DOF Closed-Loop MuJoCo Digital Twin of the Gate 4 Optimized Head

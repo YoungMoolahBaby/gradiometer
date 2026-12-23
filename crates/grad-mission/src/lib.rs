@@ -4,6 +4,7 @@ pub mod checks;
 pub mod clutter;
 pub mod detection;
 pub mod inversion;
+pub mod multihyp;
 pub mod optimizer;
 pub mod planner;
 pub mod scene;

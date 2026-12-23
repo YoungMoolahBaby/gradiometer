@@ -14,6 +14,10 @@ use crate::clutter::{
 };
 use crate::detection::{detection_probability, erfc_approx};
 use crate::inversion::{TensorStation, invert_compact, invert_tunnel};
+use crate::multihyp::{
+    MultiHypClass, classify_2d_survey, invert_arbitrary_tunnel, invert_finite_tunnel,
+    make_2d_grid_positions,
+};
 use crate::optimizer::{DesignConstraints, optimize_crossed_bar};
 use crate::planner::{SurveySpec, plan_corridor_survey};
 use crate::scene::SecurityScene;
@@ -341,6 +345,142 @@ pub fn all() -> Vec<Check> {
     checks.push(Check {
         what: "Layer 4B planner: portable head sweeps 100 m border <30 min @ 5s",
         off: plan_ok,
+        limit: 0.0,
+    });
+
+    // 12. Layer 5A: Unknown-azimuth (53 deg) & dipping (+11 deg) 3D tunnel inversion on 5x5 2D grid
+    //     under +200 E regional background & 0.05 E noise (zero prior knowledge of azimuth or dip!)
+    let grid_pts = make_2d_grid_positions(5, 5, 3.0);
+    let mut l5_rng = Rng::seeded(0x15A0_2026_0000_0001);
+    let az_true = 53.0_f64.to_radians();
+    let dip_true = 11.0_f64.to_radians();
+    let s_perp_true = 1.6;
+    let depth_true = 6.5;
+    let rad_true = 1.0;
+    let (sa, ca) = az_true.sin_cos();
+    let (sd, cd) = dip_true.sin_cos();
+    let angled_scene = SecurityScene {
+        name: "l5a_angled_dipping".into(),
+        targets: vec![crate::scene::Anomaly::InfiniteTunnel {
+            label: "angled_tunnel".into(),
+            axis_point_m: [s_perp_true * ca, -s_perp_true * sa, -depth_true],
+            axis_dir: [sa * cd, ca * cd, -sd],
+            radius_m: rad_true,
+            density_contrast: -HOST_ROCK_DENSITY,
+        }],
+        clutter: Vec::new(),
+    };
+    let make_grid_stations = |sc: &SecurityScene, bg: [f64; 5], sig: f64, r: &mut Rng| {
+        grid_pts
+            .iter()
+            .map(|&pos| {
+                let mut m = sc.total_pull_at_m(&Point3::from(pos)).independent_e();
+                for k in 0..5 {
+                    m[k] += bg[k] + r.normal() * sig;
+                }
+                TensorStation {
+                    position_m: pos,
+                    measured_e: m,
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let angled_st = make_grid_stations(&angled_scene, bg_true, 0.05, &mut l5_rng);
+    let ang_est = invert_arbitrary_tunnel(&angled_st, (2.0, 20.0), true);
+    let az_err_deg = (ang_est.azimuth_rad - az_true).abs().to_degrees();
+    let dip_err_deg = (ang_est.dip_rad - dip_true).abs().to_degrees();
+    checks.push(Check {
+        what: "Layer 5A: blind 53° azimuth & +11° dip tunnel recovery + 200 E bg",
+        off: az_err_deg
+            .max(dip_err_deg)
+            .max((ang_est.depth_m - depth_true).abs() * 10.0)
+            .max((ang_est.implied_radius_m - rad_true).abs() * 10.0),
+        limit: 1.5,
+    });
+
+    // 13. Layer 5A: Finite-length stopped tunnel segment recovery (localizes termination endpoints!)
+    let fin_az = 37.0_f64.to_radians();
+    let fin_scene = SecurityScene {
+        name: "l5a_finite_segment".into(),
+        targets: vec![crate::scene::Anomaly::TunnelSegment {
+            label: "stopped_tunnel".into(),
+            centre_m: [1.1, -0.8, -4.8],
+            axis_dir: [fin_az.sin(), fin_az.cos(), 0.0],
+            radius_m: 1.0,
+            half_length_m: 4.5,
+            density_contrast: -HOST_ROCK_DENSITY,
+        }],
+        clutter: Vec::new(),
+    };
+    let fin_st = make_grid_stations(&fin_scene, bg_true, 0.02, &mut l5_rng);
+    let fin_est = invert_finite_tunnel(&fin_st, [0.5, 0.0, 4.0, 0.5, 3.5, -6000.0]);
+    let fin_err = (fin_est.centre_x_m - 1.1)
+        .abs()
+        .max((fin_est.centre_y_m + 0.8).abs())
+        .max((fin_est.depth_m - 4.8).abs())
+        .max((fin_est.half_length_m - 4.5).abs());
+    checks.push(Check {
+        what: "Layer 5A: finite tunnel segment recovers centre, depth & endpoints",
+        off: fin_err,
+        limit: 0.15,
+    });
+
+    // 14. Layer 5A: 5-way Multi-Hypothesis BIC/GLRT discrimination on 2D grids (zero confusion!)
+    //     (a) Angled deep smuggling tunnel -> DeepSmugglingTunnel
+    let mh_tun = classify_2d_survey(&angled_st, 0.05);
+    //     (b) Shallow utility water pipe (1.6 m deep, r=0.35 m, 118° azimuth) -> ShallowUtilityPipe
+    let pipe_az = 118.0_f64.to_radians();
+    let pipe_scene = SecurityScene {
+        name: "l5a_utility_pipe".into(),
+        targets: vec![crate::scene::Anomaly::InfiniteTunnel {
+            label: "water_main".into(),
+            axis_point_m: [0.9 * pipe_az.cos(), -0.9 * pipe_az.sin(), -1.6],
+            axis_dir: [pipe_az.sin(), pipe_az.cos(), 0.0],
+            radius_m: 0.35,
+            density_contrast: -HOST_ROCK_DENSITY,
+        }],
+        clutter: Vec::new(),
+    };
+    let pipe_st = make_grid_stations(&pipe_scene, bg_true, 0.05, &mut l5_rng);
+    let mh_pipe = classify_2d_survey(&pipe_st, 0.05);
+    //     (c) Compact 4x4x3 m hidden room @ 6 m deep -> HiddenRoomVoid
+    let room_sc_l5 = SecurityScene::hidden_room(6.0, 4.0, 3.0);
+    let room_st = make_grid_stations(&room_sc_l5, bg_true, 0.05, &mut l5_rng);
+    let mh_room = classify_2d_survey(&room_st, 0.05);
+    //     (d) Buried 2000 kg high-Z shielded contraband @ z = -3.0 m -> BuriedHighZContraband
+    let contra_sc = SecurityScene {
+        name: "l5a_contraband".into(),
+        targets: vec![crate::scene::Anomaly::PointMass {
+            label: "high_z_cache".into(),
+            position_m: [1.2, -0.9, -3.0],
+            mass_kg: 2000.0,
+        }],
+        clutter: Vec::new(),
+    };
+    let contra_st = make_grid_stations(&contra_sc, bg_true, 0.05, &mut l5_rng);
+    let mh_contra = classify_2d_survey(&contra_st, 0.05);
+    //     (e) Pure background + noise only -> BackgroundOnly
+    let empty_sc = SecurityScene {
+        name: "l5a_empty".into(),
+        targets: Vec::new(),
+        clutter: Vec::new(),
+    };
+    let empty_st = make_grid_stations(&empty_sc, bg_true, 0.05, &mut l5_rng);
+    let mh_empty = classify_2d_survey(&empty_st, 0.05);
+
+    let mh_all_ok = if mh_tun.winner == MultiHypClass::DeepSmugglingTunnel
+        && mh_pipe.winner == MultiHypClass::ShallowUtilityPipe
+        && mh_room.winner == MultiHypClass::HiddenRoomVoid
+        && mh_contra.winner == MultiHypClass::BuriedHighZContraband
+        && mh_empty.winner == MultiHypClass::BackgroundOnly
+    {
+        0.0
+    } else {
+        1.0
+    };
+    checks.push(Check {
+        what: "Layer 5A GLRT/BIC: 5-way classification (tunnel/pipe/room/cache/bg)",
+        off: mh_all_ok,
         limit: 0.0,
     });
 
